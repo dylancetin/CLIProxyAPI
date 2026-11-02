@@ -69,6 +69,7 @@ func validateStartupConfig(data []byte, optional bool) (*startupConfig, error) {
 	cfg.ErrorLogsMaxFiles = 10
 	cfg.UsageStatisticsEnabled = false
 	cfg.RedisUsageQueueRetentionSeconds = 60
+	cfg.UsageTracker = DefaultUsageTrackerConfig()
 	cfg.DisableCooling = false
 	cfg.SaveCooldownStatus = false
 	cfg.TransientErrorCooldownSeconds = 0
@@ -156,6 +157,7 @@ func validateStartupConfig(data []byte, optional bool) (*startupConfig, error) {
 	if cfg.MaxRetryCredentials < 0 {
 		cfg.MaxRetryCredentials = 0
 	}
+	cfg.normalizeUsageTracker()
 
 	cfg.NormalizePluginsConfig()
 	cfg.NormalizeClaudeConfig()
