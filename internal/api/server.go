@@ -92,6 +92,9 @@ type Server struct {
 	mgmt   *managementHandlers.Handler
 	mgmtV8 *managementv8.Handler
 
+	// usageTracker owns the optional SQLite usage store and its plugin registration.
+	usageTracker usageTrackerRuntime
+
 	// pluginHost owns dynamic plugin Management API route dispatch.
 	pluginHost *pluginhost.Host
 
