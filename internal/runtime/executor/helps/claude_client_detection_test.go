@@ -144,6 +144,7 @@ func TestDetectClaudeCodeRequestClassifiesEntrypoints(t *testing.T) {
 		{name: "cli", userAgent: "claude-cli/2.1.321 (external, cli)", entrypoint: "cli", subclient: "claude-code-cli", native: true},
 		{name: "vscode-agent-sdk", userAgent: "claude-cli/2.1.321 (external, claude-vscode, agent-sdk/0.3.220)", entrypoint: "claude-vscode", subclient: "claude-code-vscode", agentSDKVersion: "0.3.220", native: true},
 		{name: "sdk-cli", userAgent: "claude-cli/2.1.321 (external, sdk-cli)", entrypoint: "sdk-cli", subclient: "claude-code-cli-sdk", native: true},
+		{name: "t3-code-agent-sdk", userAgent: "claude-cli/2.1.322 (external, t3-code, agent-sdk/0.3.321)", entrypoint: "t3-code", subclient: "claude-code-t3-code", agentSDKVersion: "0.3.321", native: true},
 		{name: "sdk-ts", userAgent: "claude-cli/2.1.321 (external, sdk-ts, agent-sdk/0.3.220)", entrypoint: "sdk-ts", subclient: "claude-code-sdk-ts", agentSDKVersion: "0.3.220", native: true},
 		{name: "sdk-py", userAgent: "claude-cli/2.1.321 (external, sdk-py, agent-sdk/0.1.0)", entrypoint: "sdk-py", subclient: "claude-code-sdk-py", agentSDKVersion: "0.1.0"},
 		{name: "desktop", userAgent: "claude-cli/2.1.321 (external, claude-desktop)", entrypoint: "claude-desktop", subclient: "claude-desktop"},
@@ -656,7 +657,7 @@ func TestDetectClaudeCodeRequestRecognizesAgentSDKHaiku55Helpers(t *testing.T) {
 func TestDetectClaudeCodeRequestAcceptsConfiguredNativeEntrypoints(t *testing.T) {
 	payload := claudeCodeDetectionPayload(validClaudeCodeMetadataUserID)
 	headers := confirmedClaudeCodeHeaders()
-	headers.Set("User-Agent", "claude-cli/2.1.357 (external, t3-code, agent-sdk/0.3.276)")
+	headers.Set("User-Agent", "claude-cli/2.1.357 (external, acme-wrapper, agent-sdk/0.3.276)")
 
 	if detection := DetectClaudeCodeRequest(headers, payload, false); detection.Confirmed || detection.NativeClient {
 		t.Fatalf("default detection = %#v, want unconfirmed without native-entrypoints config", detection)
@@ -664,19 +665,19 @@ func TestDetectClaudeCodeRequestAcceptsConfiguredNativeEntrypoints(t *testing.T)
 
 	cfg := &config.Config{
 		ClaudeHeaderDefaults: config.ClaudeHeaderDefaults{
-			NativeEntrypoints: []string{"t3-code"},
+			NativeEntrypoints: []string{"acme-wrapper"},
 		},
 	}
 	detection := DetectClaudeCodeRequest(headers, payload, false, cfg)
 	if !detection.Confirmed || !detection.StrongSignals || !detection.NativeClient {
 		t.Fatalf("configured detection = %#v, want confirmed native client", detection)
 	}
-	if detection.Entrypoint != "t3-code" || detection.Subclient != "claude-code-t3-code" || detection.AgentSDKVersion != "0.3.276" {
-		t.Fatalf("configured detection identity = %#v, want t3-code / claude-code-t3-code / 0.3.276", detection)
+	if detection.Entrypoint != "acme-wrapper" || detection.Subclient != "claude-code-acme-wrapper" || detection.AgentSDKVersion != "0.3.276" {
+		t.Fatalf("configured detection identity = %#v, want acme-wrapper / claude-code-acme-wrapper / 0.3.276", detection)
 	}
 
 	missingBetaHeaders := confirmedClaudeCodeHeaders()
-	missingBetaHeaders.Set("User-Agent", "claude-cli/2.1.357 (external, t3-code, agent-sdk/0.3.276)")
+	missingBetaHeaders.Set("User-Agent", "claude-cli/2.1.357 (external, acme-wrapper, agent-sdk/0.3.276)")
 	missingBetaHeaders.Del("Anthropic-Beta")
 	if unconfirmed := DetectClaudeCodeRequest(missingBetaHeaders, payload, false, cfg); unconfirmed.Confirmed || unconfirmed.StrongSignals {
 		t.Fatalf("configured entrypoint without strong signals = %#v, want unconfirmed", unconfirmed)
