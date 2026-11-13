@@ -68,6 +68,8 @@ type Handler struct {
 	pluginLoginSaveMu       sync.Mutex
 	usageStore              usageSeriesStore
 	usagePrices             pricesStore
+	accessOnce              sync.Once
+	accessBroker            *accessBroker
 }
 
 type configReloadSnapshot struct {
