@@ -44,7 +44,7 @@ type startupConfig struct {
 }
 
 func standbyConfig() *Config {
-	cfg := &Config{CredentialInFlight: DefaultCredentialInFlightConfig()}
+	cfg := &Config{CredentialInFlight: DefaultCredentialInFlightConfig(), WebTools: DefaultWebToolsConfig()}
 	cfg.NormalizePluginsConfig()
 	cfg.NormalizeClaudeConfig()
 	return cfg
@@ -82,6 +82,7 @@ func validateStartupConfig(data []byte, optional bool) (*startupConfig, error) {
 	cfg.Discovery.Subtypes = []string{"_chat-completions", "_responses", "_messages", "_generate-content", "_interactions"}
 	cfg.RemoteManagement.PanelGitHubRepository = DefaultPanelGitHubRepository
 	cfg.CredentialInFlight = DefaultCredentialInFlightConfig()
+	cfg.WebTools = DefaultWebToolsConfig()
 
 	if err == nil {
 		err = docs[0].Decode(&cfg)
@@ -161,6 +162,7 @@ func validateStartupConfig(data []byte, optional bool) (*startupConfig, error) {
 
 	cfg.NormalizePluginsConfig()
 	cfg.NormalizeClaudeConfig()
+	cfg.NormalizeWebToolsConfig()
 	if errResolvePluginsDir := cfg.ResolvePluginsDir(); errResolvePluginsDir != nil && cfg.Plugins.Enabled {
 		return nil, errResolvePluginsDir
 	}
