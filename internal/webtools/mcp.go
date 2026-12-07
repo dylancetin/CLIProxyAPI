@@ -3,10 +3,11 @@ package webtools
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
+
+	"github.com/MoeForge/moego/json"
 )
 
 // A minimal MCP (Model Context Protocol) client: hosted search MCP servers
