@@ -39,7 +39,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"flag"
@@ -51,7 +50,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -59,8 +57,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MoeForge/moego/json"
+	"github.com/MoeForge/moego/ojson"
+	"github.com/MoeForge/moego/regexp"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
-	"github.com/tidwall/gjson"
 )
 
 const defaultModels = "claude-fable-5-2,claude-fable-5-1,claude-opus-5-5,claude-sonnet-5-5,claude-sonnet-5,claude-haiku-5-5"
@@ -88,7 +88,7 @@ func (r capturedRequest) header(name string) string {
 // isMainMessages reports a /v1/messages call carrying a system prompt, which
 // is the main-thread request the cloak imitates (the quota probe has none).
 func (r capturedRequest) isMainMessages() bool {
-	return r.isMessages() && gjson.Get(r.Body, "system").Exists()
+	return r.isMessages() && ojson.Get(r.Body, "system").Exists()
 }
 
 func (r capturedRequest) isMessages() bool {
@@ -611,7 +611,7 @@ func summarize(version string, requests []capturedRequest, missing []string) str
 		if !req.isMainMessages() {
 			kind = "auxiliary (no system prompt)"
 		}
-		fmt.Fprintf(&b, "## %s: %s %s\n\n", req.Run, gjson.Get(req.Body, "model").String(), kind)
+		fmt.Fprintf(&b, "## %s: %s %s\n\n", req.Run, ojson.Get(req.Body, "model").String(), kind)
 		b.WriteString("Headers in wire order:\n\n```\n")
 		for _, h := range req.Headers {
 			value := h[1]
@@ -621,10 +621,10 @@ func summarize(version string, requests []capturedRequest, missing []string) str
 			fmt.Fprintf(&b, "%s: %s\n", h[0], value)
 		}
 		b.WriteString("```\n\n")
-		if billing := gjson.Get(req.Body, "system.0.text").String(); strings.HasPrefix(billing, "x-anthropic-billing-header:") {
+		if billing := ojson.Get(req.Body, "system.0.text").String(); strings.HasPrefix(billing, "x-anthropic-billing-header:") {
 			fmt.Fprintf(&b, "Billing: `%s`\n\n", billing)
 		}
-		if system := gjson.Get(req.Body, "system"); system.IsArray() {
+		if system := ojson.Get(req.Body, "system"); system.IsArray() {
 			b.WriteString("System blocks:\n\n")
 			for i, block := range system.Array() {
 				text := block.Get("text").String()
@@ -637,7 +637,7 @@ func summarize(version string, requests []capturedRequest, missing []string) str
 			b.WriteString("\n")
 		}
 		var keys []string
-		gjson.Parse(req.Body).ForEach(func(key, value gjson.Result) bool {
+		ojson.Parse(req.Body).ForEach(func(key, value ojson.Result) bool {
 			switch key.String() {
 			case "messages", "system", "tools", "safeguards", "metadata":
 				keys = append(keys, key.String()+"=<omitted>")
@@ -649,7 +649,7 @@ func summarize(version string, requests []capturedRequest, missing []string) str
 		sort.Strings(keys)
 		b.WriteString("Body fields:\n\n```\n" + strings.Join(keys, "\n") + "\n```\n\n")
 		var messageShape []string
-		gjson.Get(req.Body, "messages").ForEach(func(_, msg gjson.Result) bool {
+		ojson.Get(req.Body, "messages").ForEach(func(_, msg ojson.Result) bool {
 			blocks := msg.Get("content")
 			count := 1
 			if blocks.IsArray() {
