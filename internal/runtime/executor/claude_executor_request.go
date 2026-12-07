@@ -1861,7 +1861,7 @@ func applyClaudeHeadersWithDeviceProfile(
 	identityHeader("Anthropic-Version", "2023-06-01")
 	identityHeader("Anthropic-Dangerous-Direct-Browser-Access", "true")
 	identityHeader("X-App", "cli")
-	// Values below match Claude Code 2.1.321 / @anthropic-ai/sdk 0.128.0.
+	// Values below match Claude Code 2.1.337 / @anthropic-ai/sdk 0.128.0.
 	identityHeader("X-Stainless-Retry-Count", "0")
 	identityHeader("X-Stainless-Runtime", "node")
 	identityHeader("X-Stainless-Lang", "js")
@@ -1917,6 +1917,7 @@ func applyClaudeHeadersWithDeviceProfile(
 	if confirmedClaudeCode {
 		for _, hdr := range []string{
 			"X-Claude-Code-Request-Class",
+			"X-Claude-1p-Request-Class",
 			"X-Claude-Code-Prompt-Id",
 			"X-Claude-Code-Sandy-Plover",
 			"X-Claude-Code-Agent-Type",
@@ -1934,16 +1935,37 @@ func applyClaudeHeadersWithDeviceProfile(
 	// passthrough). Real Claude Code omits these when ANTHROPIC_BASE_URL points
 	// to a proxy. Unconfirmed caller values are never forwarded; CPA sets
 	// authoritative defaults instead.
-	if isAnthropicBase && !countTokens && !helperProfile && !wirePolicy.Uncloak && !wirePolicy.ExplicitNever && !helps.IsClaudeProbeOrHelperRequest(body) {
-		isSubagent := helps.IsClaudeSubagentRequest(incomingHeaders, body)
-		if !isSubagent && r.Header.Get("X-Claude-Code-Request-Class") == "" {
-			r.Header.Set("X-Claude-Code-Request-Class", "main")
+	//
+	// Claude Code 2.1.337 derives both request classes from the query source:
+	// the main thread is main/main, a foreground subagent is
+	// subagent/blocking-subagent, and the quota probe (quota_check) and session
+	// title helper (generate_session_title) are auxiliary/summary-extraction.
+	// Other helper-shaped requests (helperProfile without a recognized body)
+	// keep the class headers absent because their query source is unknown.
+	isProbeOrHelper := helps.IsClaudeProbeOrHelperRequest(body)
+	if isAnthropicBase && !countTokens && !wirePolicy.Uncloak && !wirePolicy.ExplicitNever && (isProbeOrHelper || !helperProfile) {
+		requestClass, firstPartyClass := "main", "main"
+		if isProbeOrHelper {
+			requestClass, firstPartyClass = "auxiliary", "summary-extraction"
+		} else if helps.IsClaudeSubagentRequest(incomingHeaders, body) {
+			requestClass, firstPartyClass = "subagent", "blocking-subagent"
 		}
-		_, billingPromptID := helps.ExtractClaudeBillingTags(body)
-		if billingPromptID != "" {
-			r.Header.Set("X-Claude-Code-Prompt-Id", billingPromptID)
-		} else if r.Header.Get("X-Claude-Code-Prompt-Id") == "" {
-			r.Header.Set("X-Claude-Code-Prompt-Id", uuid.NewString())
+		if r.Header.Get("X-Claude-Code-Request-Class") == "" {
+			r.Header.Set("X-Claude-Code-Request-Class", requestClass)
+		}
+		// A confirmed client's own gateway class wins; derive the first-party
+		// class only when it agrees with the class CPA would have sent.
+		if r.Header.Get("X-Claude-1p-Request-Class") == "" && r.Header.Get("X-Claude-Code-Request-Class") == requestClass {
+			r.Header.Set("X-Claude-1p-Request-Class", firstPartyClass)
+		}
+		// Helpers run without a prompt ID, so they carry no prompt header.
+		if !isProbeOrHelper {
+			_, billingPromptID := helps.ExtractClaudeBillingTags(body)
+			if billingPromptID != "" {
+				r.Header.Set("X-Claude-Code-Prompt-Id", billingPromptID)
+			} else if r.Header.Get("X-Claude-Code-Prompt-Id") == "" {
+				r.Header.Set("X-Claude-Code-Prompt-Id", uuid.NewString())
+			}
 		}
 		if r.Header.Get("X-Claude-Code-Sandy-Plover") == "" {
 			r.Header.Set("X-Claude-Code-Sandy-Plover", "[]")
@@ -2057,6 +2079,7 @@ var claudeWireHeaderCasing = map[string]string{
 	"Anthropic-Beta":              "anthropic-beta",
 	"Anthropic-Version":           "anthropic-version",
 	"X-App":                       "x-app",
+	"X-Claude-1p-Request-Class":   "x-claude-1p-request-class",
 	"X-Claude-Code-Prompt-Id":     "x-claude-code-prompt-id",
 	"X-Claude-Code-Request-Class": "x-claude-code-request-class",
 	"X-Claude-Code-Sandy-Plover":  "x-claude-code-sandy-plover",

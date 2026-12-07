@@ -46,7 +46,7 @@ func buildIssue8671NativeHeaders(userAgent string) http.Header {
 func newIssue8671Config(stabilize bool) *config.Config {
 	return &config.Config{
 		ClaudeHeaderDefaults: config.ClaudeHeaderDefaults{
-			UserAgent:              "claude-cli/2.1.321 (external, cli)",
+			UserAgent:              "claude-cli/2.1.337 (external, cli)",
 			PackageVersion:         "0.128.0",
 			RuntimeVersion:         "v26.12.1",
 			OS:                     "MacOS",
@@ -58,13 +58,13 @@ func newIssue8671Config(stabilize bool) *config.Config {
 
 func TestClaudeExecutor_StabilizeDeviceProfileAlignsBillingAndEntrypoint_Issue8671(t *testing.T) {
 	const userPrompt = "Explain the Claude billing header fingerprint."
-	clientFP := computeFingerprint(userPrompt, "2.1.331")
-	baselineFP := computeFingerprint(userPrompt, "2.1.321")
+	clientFP := computeFingerprint(userPrompt, "2.1.341")
+	baselineFP := computeFingerprint(userPrompt, "2.1.337")
 	if clientFP == baselineFP {
-		t.Fatalf("test prompt produced identical fingerprints %q for 2.1.331 and 2.1.321", clientFP)
+		t.Fatalf("test prompt produced identical fingerprints %q for 2.1.341 and 2.1.337", clientFP)
 	}
-	incomingBilling := "x-anthropic-billing-header: cc_version=2.1.331." + clientFP + "; cc_entrypoint=sdk-cli;"
-	wantBillingPrefix := "x-anthropic-billing-header: cc_version=2.1.321." + baselineFP + "; cc_entrypoint=sdk-cli; cch="
+	incomingBilling := "x-anthropic-billing-header: cc_version=2.1.341." + clientFP + "; cc_entrypoint=sdk-cli;"
+	wantBillingPrefix := "x-anthropic-billing-header: cc_version=2.1.337." + baselineFP + "; cc_entrypoint=sdk-cli; cch="
 
 	for _, path := range []string{"messages", "stream"} {
 		t.Run(path, func(t *testing.T) {
@@ -101,7 +101,7 @@ func TestClaudeExecutor_StabilizeDeviceProfileAlignsBillingAndEntrypoint_Issue86
 				Attributes: map[string]string{"api_key": "sk-ant-oat-issue-8671"},
 			}
 			payload := buildIssue8671NativePayload(t, incomingBilling, userPrompt)
-			incomingHeaders := buildIssue8671NativeHeaders("claude-cli/2.1.331 (external, sdk-cli)")
+			incomingHeaders := buildIssue8671NativeHeaders("claude-cli/2.1.341 (external, sdk-cli)")
 			executor := NewClaudeExecutor(newIssue8671Config(true))
 			req := cliproxyexecutor.Request{Model: "claude-sonnet-4-6", Payload: payload}
 			opts := cliproxyexecutor.Options{
@@ -127,8 +127,8 @@ func TestClaudeExecutor_StabilizeDeviceProfileAlignsBillingAndEntrypoint_Issue86
 				}
 			}
 
-			if gotUA := seenHeaders.Get("User-Agent"); gotUA != "claude-cli/2.1.321 (external, sdk-cli)" {
-				t.Errorf("User-Agent = %q, want %q", gotUA, "claude-cli/2.1.321 (external, sdk-cli)")
+			if gotUA := seenHeaders.Get("User-Agent"); gotUA != "claude-cli/2.1.337 (external, sdk-cli)" {
+				t.Errorf("User-Agent = %q, want %q", gotUA, "claude-cli/2.1.337 (external, sdk-cli)")
 			}
 			gotBilling := ojson.GetBytes(seenBody, "system.0.text").String()
 			if !strings.HasPrefix(gotBilling, wantBillingPrefix) {
@@ -153,12 +153,12 @@ func TestClaudeExecutor_StabilizeDeviceProfileLeavesUnreproducibleFingerprint_Is
 	t.Cleanup(helps.ResetClaudeDeviceProfileCache)
 
 	const userPrompt = "Explain the Claude billing header fingerprint."
-	realFP := computeFingerprint(userPrompt, "2.1.331")
+	realFP := computeFingerprint(userPrompt, "2.1.341")
 	fakeFP := "000"
 	if realFP == fakeFP {
 		fakeFP = "fff"
 	}
-	incomingBilling := "x-anthropic-billing-header: cc_version=2.1.331." + fakeFP + "; cc_entrypoint=sdk-cli;"
+	incomingBilling := "x-anthropic-billing-header: cc_version=2.1.341." + fakeFP + "; cc_entrypoint=sdk-cli;"
 
 	var seenBody []byte
 	var seenHeaders http.Header
@@ -184,7 +184,7 @@ func TestClaudeExecutor_StabilizeDeviceProfileLeavesUnreproducibleFingerprint_Is
 		Attributes: map[string]string{"api_key": "sk-ant-oat-issue-8671-unrepro"},
 	}
 	payload := buildIssue8671NativePayload(t, incomingBilling, userPrompt)
-	incomingHeaders := buildIssue8671NativeHeaders("claude-cli/2.1.331 (external, sdk-cli)")
+	incomingHeaders := buildIssue8671NativeHeaders("claude-cli/2.1.341 (external, sdk-cli)")
 	executor := NewClaudeExecutor(newIssue8671Config(true))
 
 	if _, errExec := executor.Execute(ctx, auth, cliproxyexecutor.Request{
@@ -198,11 +198,11 @@ func TestClaudeExecutor_StabilizeDeviceProfileLeavesUnreproducibleFingerprint_Is
 		t.Fatalf("Execute() error = %v", errExec)
 	}
 
-	if gotUA := seenHeaders.Get("User-Agent"); gotUA != "claude-cli/2.1.321 (external, sdk-cli)" {
-		t.Errorf("User-Agent = %q, want %q", gotUA, "claude-cli/2.1.321 (external, sdk-cli)")
+	if gotUA := seenHeaders.Get("User-Agent"); gotUA != "claude-cli/2.1.337 (external, sdk-cli)" {
+		t.Errorf("User-Agent = %q, want %q", gotUA, "claude-cli/2.1.337 (external, sdk-cli)")
 	}
 	gotBilling := ojson.GetBytes(seenBody, "system.0.text").String()
-	wantPrefix := "x-anthropic-billing-header: cc_version=2.1.331." + fakeFP + "; cc_entrypoint=sdk-cli; cch="
+	wantPrefix := "x-anthropic-billing-header: cc_version=2.1.341." + fakeFP + "; cc_entrypoint=sdk-cli; cch="
 	if !strings.HasPrefix(gotBilling, wantPrefix) {
 		t.Errorf("system.0.text = %q, want unreproducible fingerprint left unchanged with prefix %q", gotBilling, wantPrefix)
 	}
@@ -210,8 +210,8 @@ func TestClaudeExecutor_StabilizeDeviceProfileLeavesUnreproducibleFingerprint_Is
 
 func TestClaudeExecutor_StabilizeDeviceProfileOffAndCloakNeverPreserveClient_Issue8671(t *testing.T) {
 	const userPrompt = "Explain the Claude billing header fingerprint."
-	clientFP := computeFingerprint(userPrompt, "2.1.331")
-	incomingBilling := "x-anthropic-billing-header: cc_version=2.1.331." + clientFP + "; cc_entrypoint=sdk-cli;"
+	clientFP := computeFingerprint(userPrompt, "2.1.341")
+	incomingBilling := "x-anthropic-billing-header: cc_version=2.1.341." + clientFP + "; cc_entrypoint=sdk-cli;"
 
 	for _, tc := range []struct {
 		name      string
@@ -253,7 +253,7 @@ func TestClaudeExecutor_StabilizeDeviceProfileOffAndCloakNeverPreserveClient_Iss
 				Attributes: attrs,
 			}
 			payload := buildIssue8671NativePayload(t, incomingBilling, userPrompt)
-			incomingHeaders := buildIssue8671NativeHeaders("claude-cli/2.1.331 (external, sdk-cli)")
+			incomingHeaders := buildIssue8671NativeHeaders("claude-cli/2.1.341 (external, sdk-cli)")
 			executor := NewClaudeExecutor(newIssue8671Config(tc.stabilize))
 
 			if _, errExec := executor.Execute(ctx, auth, cliproxyexecutor.Request{
@@ -267,11 +267,11 @@ func TestClaudeExecutor_StabilizeDeviceProfileOffAndCloakNeverPreserveClient_Iss
 				t.Fatalf("Execute() error = %v", errExec)
 			}
 
-			if gotUA := seenHeaders.Get("User-Agent"); gotUA != "claude-cli/2.1.331 (external, sdk-cli)" {
-				t.Errorf("User-Agent = %q, want %q", gotUA, "claude-cli/2.1.331 (external, sdk-cli)")
+			if gotUA := seenHeaders.Get("User-Agent"); gotUA != "claude-cli/2.1.341 (external, sdk-cli)" {
+				t.Errorf("User-Agent = %q, want %q", gotUA, "claude-cli/2.1.341 (external, sdk-cli)")
 			}
 			gotBilling := ojson.GetBytes(seenBody, "system.0.text").String()
-			wantPrefix := "x-anthropic-billing-header: cc_version=2.1.331." + clientFP + "; cc_entrypoint=sdk-cli; cch="
+			wantPrefix := "x-anthropic-billing-header: cc_version=2.1.341." + clientFP + "; cc_entrypoint=sdk-cli; cch="
 			if !strings.HasPrefix(gotBilling, wantPrefix) {
 				t.Errorf("system.0.text = %q, want prefix %q", gotBilling, wantPrefix)
 			}
@@ -301,7 +301,7 @@ func TestClaudeExecutor_StabilizeDeviceProfileCountTokensPreservesEntrypoint_Iss
 		Attributes: map[string]string{"api_key": "sk-ant-oat-issue-8671-ct"},
 	}
 	payload := []byte(`{"model":"claude-sonnet-4-6","messages":[{"role":"user","content":"hello"}]}`)
-	incomingHeaders := buildIssue8671NativeHeaders("claude-cli/2.1.331 (external, sdk-cli)")
+	incomingHeaders := buildIssue8671NativeHeaders("claude-cli/2.1.341 (external, sdk-cli)")
 	executor := NewClaudeExecutor(newIssue8671Config(true))
 
 	if _, errCount := executor.CountTokens(ctx, auth, cliproxyexecutor.Request{
@@ -315,8 +315,8 @@ func TestClaudeExecutor_StabilizeDeviceProfileCountTokensPreservesEntrypoint_Iss
 		t.Fatalf("CountTokens() error = %v", errCount)
 	}
 
-	if gotUA := seenHeaders.Get("User-Agent"); gotUA != "claude-cli/2.1.321 (external, sdk-cli)" {
-		t.Errorf("count_tokens User-Agent = %q, want %q", gotUA, "claude-cli/2.1.321 (external, sdk-cli)")
+	if gotUA := seenHeaders.Get("User-Agent"); gotUA != "claude-cli/2.1.337 (external, sdk-cli)" {
+		t.Errorf("count_tokens User-Agent = %q, want %q", gotUA, "claude-cli/2.1.337 (external, sdk-cli)")
 	}
 }
 
@@ -325,9 +325,9 @@ func TestClaudeExecutor_StabilizeDeviceProfilePayloadBarrierOrdering_Issue8671(t
 	t.Cleanup(helps.ResetClaudeDeviceProfileCache)
 
 	const userPrompt = "Explain the Claude billing header fingerprint."
-	clientFP := computeFingerprint(userPrompt, "2.1.331")
-	baselineFP := computeFingerprint(userPrompt, "2.1.321")
-	incomingBilling := "x-anthropic-billing-header: cc_version=2.1.331." + clientFP + "; cc_entrypoint=sdk-cli;"
+	clientFP := computeFingerprint(userPrompt, "2.1.341")
+	baselineFP := computeFingerprint(userPrompt, "2.1.337")
+	incomingBilling := "x-anthropic-billing-header: cc_version=2.1.341." + clientFP + "; cc_entrypoint=sdk-cli;"
 
 	var seenBody []byte
 	transport := roundTripperFunc(func(req *http.Request) (*http.Response, error) {
@@ -346,7 +346,7 @@ func TestClaudeExecutor_StabilizeDeviceProfilePayloadBarrierOrdering_Issue8671(t
 
 	cfg := newIssue8671Config(true)
 	promptID := helps.ClaudeDeterministicPromptID("cpa:prompt:" + userPrompt)
-	wantPreSignBilling := "x-anthropic-billing-header: cc_version=2.1.321." + baselineFP + "; cc_entrypoint=sdk-cli; cch=00000; cc_prompt_id=" + promptID + "; cc_turn_origin=sdk; cc_prompt_index=0; cc_turn_index=1;"
+	wantPreSignBilling := "x-anthropic-billing-header: cc_version=2.1.337." + baselineFP + "; cc_entrypoint=sdk-cli; cch=00000; cc_prompt_id=" + promptID + "; cc_turn_origin=sdk; cc_prompt_index=0; cc_turn_index=1;"
 	cfg.Payload = config.PayloadConfig{
 		Override: []config.PayloadRule{
 			{
@@ -373,7 +373,7 @@ func TestClaudeExecutor_StabilizeDeviceProfilePayloadBarrierOrdering_Issue8671(t
 		Attributes: map[string]string{"api_key": "sk-ant-oat-issue-8671-barrier"},
 	}
 	payload := buildIssue8671NativePayload(t, incomingBilling, userPrompt)
-	incomingHeaders := buildIssue8671NativeHeaders("claude-cli/2.1.331 (external, sdk-cli)")
+	incomingHeaders := buildIssue8671NativeHeaders("claude-cli/2.1.341 (external, sdk-cli)")
 
 	if _, errExec := NewClaudeExecutor(cfg).Execute(ctx, auth, cliproxyexecutor.Request{
 		Model:   "claude-sonnet-4-6",
@@ -390,7 +390,7 @@ func TestClaudeExecutor_StabilizeDeviceProfilePayloadBarrierOrdering_Issue8671(t
 		t.Errorf("max_tokens = %d, want 2048 from payload override", gotMaxTokens)
 	}
 	gotBilling := ojson.GetBytes(seenBody, "system.0.text").String()
-	wantPrefix := "x-anthropic-billing-header: cc_version=2.1.321." + baselineFP + "; cc_entrypoint=sdk-cli; cch="
+	wantPrefix := "x-anthropic-billing-header: cc_version=2.1.337." + baselineFP + "; cc_entrypoint=sdk-cli; cch="
 	if !strings.HasPrefix(gotBilling, wantPrefix) {
 		t.Errorf("system.0.text = %q, want prefix %q", gotBilling, wantPrefix)
 	}
@@ -404,9 +404,9 @@ func TestClaudeExecutor_StabilizeDeviceProfilePayloadBarrierOrdering_Issue8671(t
 }
 
 func TestRewriteClaudeBillingHeaderVersion_Issue8671(t *testing.T) {
-	const msg = "Hello from Claude Code 2.1.331"
-	fp331 := computeFingerprint(msg, "2.1.331")
-	fp321 := computeFingerprint(msg, "2.1.321")
+	const msg = "Hello from Claude Code 2.1.341"
+	fp331 := computeFingerprint(msg, "2.1.341")
+	fp321 := computeFingerprint(msg, "2.1.337")
 
 	tests := []struct {
 		name      string
@@ -417,37 +417,37 @@ func TestRewriteClaudeBillingHeaderVersion_Issue8671(t *testing.T) {
 	}{
 		{
 			name:      "rewrites reproducible version and preserves trailing tags",
-			billing:   "x-anthropic-billing-header: cc_version=2.1.331." + fp331 + "; cc_entrypoint=sdk-cli; cc_workload=cron; cc_turn_origin=human;",
-			targetVer: "2.1.321",
-			want:      "x-anthropic-billing-header: cc_version=2.1.321." + fp321 + "; cc_entrypoint=sdk-cli; cc_workload=cron; cc_turn_origin=human;",
+			billing:   "x-anthropic-billing-header: cc_version=2.1.341." + fp331 + "; cc_entrypoint=sdk-cli; cc_workload=cron; cc_turn_origin=human;",
+			targetVer: "2.1.337",
+			want:      "x-anthropic-billing-header: cc_version=2.1.337." + fp321 + "; cc_entrypoint=sdk-cli; cc_workload=cron; cc_turn_origin=human;",
 			wantChg:   true,
 		},
 		{
 			name:      "skips when fingerprint does not match first user text",
-			billing:   "x-anthropic-billing-header: cc_version=2.1.331.zzz; cc_entrypoint=sdk-cli;",
-			targetVer: "2.1.321",
-			want:      "x-anthropic-billing-header: cc_version=2.1.331.zzz; cc_entrypoint=sdk-cli;",
+			billing:   "x-anthropic-billing-header: cc_version=2.1.341.zzz; cc_entrypoint=sdk-cli;",
+			targetVer: "2.1.337",
+			want:      "x-anthropic-billing-header: cc_version=2.1.341.zzz; cc_entrypoint=sdk-cli;",
 			wantChg:   false,
 		},
 		{
 			name:      "skips when version has no fingerprint suffix",
-			billing:   "x-anthropic-billing-header: cc_version=2.1.331; cc_entrypoint=sdk-cli;",
-			targetVer: "2.1.321",
-			want:      "x-anthropic-billing-header: cc_version=2.1.331; cc_entrypoint=sdk-cli;",
+			billing:   "x-anthropic-billing-header: cc_version=2.1.341; cc_entrypoint=sdk-cli;",
+			targetVer: "2.1.337",
+			want:      "x-anthropic-billing-header: cc_version=2.1.341; cc_entrypoint=sdk-cli;",
 			wantChg:   false,
 		},
 		{
 			name:      "skips when already at target version",
-			billing:   "x-anthropic-billing-header: cc_version=2.1.321." + fp321 + "; cc_entrypoint=sdk-cli;",
-			targetVer: "2.1.321",
-			want:      "x-anthropic-billing-header: cc_version=2.1.321." + fp321 + "; cc_entrypoint=sdk-cli;",
+			billing:   "x-anthropic-billing-header: cc_version=2.1.337." + fp321 + "; cc_entrypoint=sdk-cli;",
+			targetVer: "2.1.337",
+			want:      "x-anthropic-billing-header: cc_version=2.1.337." + fp321 + "; cc_entrypoint=sdk-cli;",
 			wantChg:   false,
 		},
 		{
 			name:      "ignores non-billing text",
-			billing:   "You are Claude Code; cc_version=2.1.331." + fp331 + ";",
-			targetVer: "2.1.321",
-			want:      "You are Claude Code; cc_version=2.1.331." + fp331 + ";",
+			billing:   "You are Claude Code; cc_version=2.1.341." + fp331 + ";",
+			targetVer: "2.1.337",
+			want:      "You are Claude Code; cc_version=2.1.341." + fp331 + ";",
 			wantChg:   false,
 		},
 	}
@@ -462,9 +462,9 @@ func TestRewriteClaudeBillingHeaderVersion_Issue8671(t *testing.T) {
 	}
 
 	t.Run("unsigned path skips rewriting when cch is already present", func(t *testing.T) {
-		billing := "x-anthropic-billing-header: cc_version=2.1.331." + fp331 + "; cc_entrypoint=sdk-cli; cch=abcde;"
+		billing := "x-anthropic-billing-header: cc_version=2.1.341." + fp331 + "; cc_entrypoint=sdk-cli; cch=abcde;"
 		doc := ojson.NewDoc(buildIssue8671NativePayload(t, billing, msg))
-		if errRewrite := rewriteClaudeBillingHeaderVersionDoc(doc, "2.1.321", false); errRewrite != nil {
+		if errRewrite := rewriteClaudeBillingHeaderVersionDoc(doc, "2.1.337", false); errRewrite != nil {
 			t.Fatalf("rewriteClaudeBillingHeaderVersionDoc() error = %v", errRewrite)
 		}
 		if got := doc.Get("system.0.text").String(); got != billing {
@@ -477,8 +477,8 @@ func TestRewriteClaudeBillingHeaderVersion_Issue8671(t *testing.T) {
 		if fp := computeFingerprint(collidingMsg, "2.1"); fp != "331" {
 			t.Fatalf("expected deterministic collision fixture computeFingerprint(%q, 2.1) = 331, got %q", collidingMsg, fp)
 		}
-		billing := "x-anthropic-billing-header: cc_version=2.1.331; cc_entrypoint=sdk-cli;"
-		got, changed := rewriteClaudeBillingHeaderVersion(billing, collidingMsg, "2.1.321")
+		billing := "x-anthropic-billing-header: cc_version=2.1.341; cc_entrypoint=sdk-cli;"
+		got, changed := rewriteClaudeBillingHeaderVersion(billing, collidingMsg, "2.1.337")
 		if changed || got != billing {
 			t.Fatalf("rewriteClaudeBillingHeaderVersion() = (%q, %v), want unchanged (%q, false)", got, changed, billing)
 		}
@@ -490,9 +490,9 @@ func TestClaudeExecutor_StabilizeDeviceProfileStringSystemRewritesAndResigns_Iss
 	t.Cleanup(helps.ResetClaudeDeviceProfileCache)
 
 	const userPrompt = "Explain the Claude billing header fingerprint."
-	clientFP := computeFingerprint(userPrompt, "2.1.331")
-	baselineFP := computeFingerprint(userPrompt, "2.1.321")
-	incomingBilling := "x-anthropic-billing-header: cc_version=2.1.331." + clientFP + "; cc_entrypoint=sdk-cli; cch=abcde;"
+	clientFP := computeFingerprint(userPrompt, "2.1.341")
+	baselineFP := computeFingerprint(userPrompt, "2.1.337")
+	incomingBilling := "x-anthropic-billing-header: cc_version=2.1.341." + clientFP + "; cc_entrypoint=sdk-cli; cch=abcde;"
 
 	doc := ojson.NewDoc([]byte(`{"model":"claude-sonnet-4-6","max_tokens":1024,"system":"","messages":[{"role":"user","content":[{"type":"text","text":"<system-reminder>date</system-reminder>"},{"type":"text","text":""}]}],"metadata":{"user_id":""}}`))
 	if errSet := doc.Set("system", incomingBilling); errSet != nil {
@@ -527,7 +527,7 @@ func TestClaudeExecutor_StabilizeDeviceProfileStringSystemRewritesAndResigns_Iss
 		Metadata:   claudeOAuthTestMetadata(),
 		Attributes: map[string]string{"api_key": "sk-ant-oat-issue-8671-str"},
 	}
-	incomingHeaders := buildIssue8671NativeHeaders("claude-cli/2.1.331 (external, sdk-cli)")
+	incomingHeaders := buildIssue8671NativeHeaders("claude-cli/2.1.341 (external, sdk-cli)")
 
 	if _, errExec := NewClaudeExecutor(newIssue8671Config(true)).Execute(ctx, auth, cliproxyexecutor.Request{
 		Model:   "claude-sonnet-4-6",
@@ -545,7 +545,7 @@ func TestClaudeExecutor_StabilizeDeviceProfileStringSystemRewritesAndResigns_Iss
 		t.Fatalf("system = %s, want single normalized billing block", system.Raw)
 	}
 	gotBilling := system.Get("0.text").String()
-	wantPrefix := "x-anthropic-billing-header: cc_version=2.1.321." + baselineFP + "; cc_entrypoint=sdk-cli; cch="
+	wantPrefix := "x-anthropic-billing-header: cc_version=2.1.337." + baselineFP + "; cc_entrypoint=sdk-cli; cch="
 	if !strings.HasPrefix(gotBilling, wantPrefix) {
 		t.Fatalf("system.0.text = %q, want prefix %q", gotBilling, wantPrefix)
 	}

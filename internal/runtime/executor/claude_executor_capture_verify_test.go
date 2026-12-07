@@ -1,18 +1,20 @@
 package executor
 
 import (
-	"encoding/json"
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"regexp"
 	"sort"
 	"strings"
 	"testing"
 
+	"github.com/MoeForge/moego/json"
+	"github.com/MoeForge/moego/ojson"
+	"github.com/MoeForge/moego/regexp"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
-	"github.com/tidwall/gjson"
 )
 
 // TestClaudeCodeCaptureMatchesCloak compares a native Claude Code capture made
@@ -48,7 +50,7 @@ func TestClaudeCodeCaptureMatchesCloak(t *testing.T) {
 			continue
 		}
 		body := []byte(req.Body)
-		model := gjson.GetBytes(body, "model").String()
+		model := ojson.GetBytes(body, "model").String()
 		header := func(name string) string {
 			for _, h := range req.Headers {
 				if strings.EqualFold(h[0], name) {
@@ -57,7 +59,7 @@ func TestClaudeCodeCaptureMatchesCloak(t *testing.T) {
 			}
 			return ""
 		}
-		main := gjson.GetBytes(body, "system").Exists()
+		main := ojson.GetBytes(body, "system").Exists()
 		name := req.Run + "/" + model
 		if !main {
 			name += "/auxiliary"
@@ -86,7 +88,7 @@ func TestClaudeCodeCaptureMatchesCloak(t *testing.T) {
 			cloakReq := httptest.NewRequest(http.MethodPost, "https://api.anthropic.com/v1/messages?beta=true", strings.NewReader(req.Body))
 			cloakReq.Header = http.Header{}
 			auth := &cliproxyauth.Auth{ID: "capture", Metadata: map[string]any{"access_token": "sk-ant-oat01-capture"}}
-			stream := gjson.GetBytes(body, "stream").Bool()
+			stream := ojson.GetBytes(body, "stream").Bool()
 			if errHeaders := applyClaudeHeaders(cloakReq, auth, "sk-ant-oat01-capture", stream, nil, body, nil, nil, false); errHeaders != nil {
 				t.Fatalf("applyClaudeHeaders: %v", errHeaders)
 			}
@@ -95,13 +97,15 @@ func TestClaudeCodeCaptureMatchesCloak(t *testing.T) {
 					t.Errorf("%s: native %q, cloak %q", name, native, cloak)
 				}
 			}
-			if entrypoint == "cli" {
-				if native, cloak := header("x-claude-code-request-class"), cloakReq.Header.Get("X-Claude-Code-Request-Class"); native != cloak {
-					t.Errorf("x-claude-code-request-class: native %q, cloak %q", native, cloak)
+			// Request classes and the tools-used list are sent on every entrypoint,
+			// helpers included; the prompt ID only on prompt-bearing requests.
+			for _, name := range []string{"x-claude-code-request-class", "x-claude-1p-request-class", "x-claude-code-sandy-plover"} {
+				if native, cloak := header(name), cloakReq.Header.Get(name); native != cloak {
+					t.Errorf("%s: native %q, cloak %q", name, native, cloak)
 				}
-				if native, cloak := header("x-claude-1p-request-class"), cloakReq.Header.Get("X-Claude-1p-Request-Class"); native != cloak {
-					t.Errorf("x-claude-1p-request-class: native %q, cloak %q", native, cloak)
-				}
+			}
+			if native, cloak := header("x-claude-code-prompt-id") != "", cloakReq.Header.Get("X-Claude-Code-Prompt-Id") != ""; native != cloak {
+				t.Errorf("x-claude-code-prompt-id present: native %v, cloak %v", native, cloak)
 			}
 			applyClaudeWireHeaderCasing(cloakReq)
 			transportOwned := map[string]bool{"Host": true, "Content-Length": true, "Connection": true, "Accept-Encoding": true}
@@ -126,7 +130,7 @@ func TestClaudeCodeCaptureMatchesCloak(t *testing.T) {
 			if !main {
 				return
 			}
-			billing := gjson.GetBytes(body, "system.0.text").String()
+			billing := ojson.GetBytes(body, "system.0.text").String()
 			if !strings.HasPrefix(billing, "x-anthropic-billing-header:") {
 				t.Fatalf("system[0] is not a billing header: %.120q", billing)
 			}
@@ -135,11 +139,11 @@ func TestClaudeCodeCaptureMatchesCloak(t *testing.T) {
 			// for one of the first user message's text blocks.
 			if m := regexp.MustCompile(`cc_version=([0-9.]+)\.([0-9a-f]{3});`).FindStringSubmatch(billing); m != nil {
 				var texts []string
-				content := gjson.GetBytes(body, "messages.0.content")
-				if content.Type == gjson.String {
+				content := ojson.GetBytes(body, "messages.0.content")
+				if content.Type == ojson.String {
 					texts = append(texts, content.String())
 				}
-				content.ForEach(func(_, block gjson.Result) bool {
+				content.ForEach(func(_, block ojson.Result) bool {
 					if block.Get("type").String() == "text" {
 						texts = append(texts, block.Get("text").String())
 					}
@@ -167,33 +171,50 @@ func TestClaudeCodeCaptureMatchesCloak(t *testing.T) {
 				if errSign != nil {
 					t.Fatalf("sign: %v", errSign)
 				}
-				if got := cchPattern.FindStringSubmatch(gjson.GetBytes(signed, "system.0.text").String()); got == nil || got[1] != m[1] {
+				if got := cchPattern.FindStringSubmatch(ojson.GetBytes(signed, "system.0.text").String()); got == nil || got[1] != m[1] {
 					t.Errorf("cch re-sign = %v, native %s: claudeCCHSeed or the body normalisation changed", got, m[1])
 				}
 			}
 
+			// Billing fields for the first prompt of a session, produced by the
+			// real cloaking path (continuity state, turn origin and turn counters)
+			// for the same entrypoint. The fingerprint and cch are checked above.
+			helps.ResetClaudeDiagnosticsForTest()
+			cloakAuth := directClaudeOAuthAuth()
+			cloakAuth.ID = "capture-" + name
+			cloakAuth.Attributes["cloak_entrypoint"] = entrypoint
+			cloakBody, cloaked, errCloak := applyCloaking(context.Background(), &config.Config{}, cloakAuth, body, cloakAuth.Attributes["api_key"], false, true)
+			if errCloak != nil || !cloaked {
+				t.Fatalf("applyCloaking: cloaked=%v err=%v", cloaked, errCloak)
+			}
+			nativeFields, cloakFields := claudeBillingFields(billing), claudeBillingFields(ojson.GetBytes(cloakBody, "system.0.text").String())
+			if native, cloak := claudeBillingFieldNames(nativeFields), claudeBillingFieldNames(cloakFields); strings.Join(native, ";") != strings.Join(cloak, ";") {
+				t.Errorf("billing fields differ\n native: %v\n cloak:  %v", native, cloak)
+			}
+			for _, field := range []string{"cc_entrypoint", "cc_turn_origin", "cc_prompt_index", "cc_turn_index"} {
+				if native, cloak := claudeBillingFieldValue(nativeFields, field), claudeBillingFieldValue(cloakFields, field); native != cloak {
+					t.Errorf("billing %s: native %q, cloak %q", field, native, cloak)
+				}
+			}
+			if native, cloak := claudeBillingVersion(nativeFields), claudeBillingVersion(cloakFields); native != cloak {
+				t.Errorf("billing cc_version: native %q, cloak %q", native, cloak)
+			}
 			if entrypoint != "cli" {
 				return
 			}
-			// Billing field order for a first human turn, which is what the cloak claims.
-			_, promptID := helps.ExtractClaudeBillingTags(body)
-			cloakBody := checkSystemInstructionsWithSigningModeAt(body, false, true, nativeVersion, "cli", "", "2026-01-01", false, "", promptID, false, "human")
-			if native, cloak := claudeBillingFieldNames(billing), claudeBillingFieldNames(gjson.GetBytes(cloakBody, "system.0.text").String()); strings.Join(native, ";") != strings.Join(cloak, ";") {
-				t.Errorf("billing fields differ\n native: %v\n cloak:  %v", native, cloak)
-			}
-			if identity := gjson.GetBytes(body, "system.1.text").String(); identity != claudeCodeCLIIdentity {
+			if identity := ojson.GetBytes(body, "system.1.text").String(); identity != claudeCodeCLIIdentity {
 				t.Errorf("native identity block changed: %q (cloak sends %q)", identity, claudeCodeCLIIdentity)
 			}
-			nativeDisplay := gjson.GetBytes(body, "thinking.display").String()
+			nativeDisplay := ojson.GetBytes(body, "thinking.display").String()
 			if claudeModelUsesProgressDisplay(model) != (nativeDisplay == "updates") {
 				t.Errorf("thinking.display: native %q, but claudeModelUsesProgressDisplay(%s) = %v", nativeDisplay, model, claudeModelUsesProgressDisplay(model))
 			}
-			if gjson.GetBytes(body, "fallbacks").Exists() {
-				t.Logf("native body carries fallbacks %s (server-driven; compare with the cloak's injection)", gjson.GetBytes(body, "fallbacks").Raw)
+			if ojson.GetBytes(body, "fallbacks").Exists() {
+				t.Logf("native body carries fallbacks %s (server-driven; compare with the cloak's injection)", ojson.GetBytes(body, "fallbacks").Raw)
 			}
 			// The cloak only sends billing + identity; list the rest so prompt
 			// changes (new or removed model-specific blocks) are easy to review.
-			for i, block := range gjson.GetBytes(body, "system").Array() {
+			for i, block := range ojson.GetBytes(body, "system").Array() {
 				if i < 2 {
 					continue
 				}
@@ -212,15 +233,42 @@ func claudeCaptureVersion(userAgent string) string {
 	return regexp.MustCompile(`claude-cli/(\d+\.\d+\.\d+)`).FindStringSubmatch(userAgent + " claude-cli/0.0.0")[1]
 }
 
-func claudeBillingFieldNames(billing string) []string {
+// claudeBillingFields splits a billing header into ordered name=value pairs.
+func claudeBillingFields(billing string) [][2]string {
 	billing = strings.TrimPrefix(billing, "x-anthropic-billing-header:")
-	var names []string
+	var fields [][2]string
 	for _, field := range strings.Split(billing, ";") {
-		if name, _, ok := strings.Cut(strings.TrimSpace(field), "="); ok {
-			names = append(names, name)
+		if name, value, ok := strings.Cut(strings.TrimSpace(field), "="); ok {
+			fields = append(fields, [2]string{name, value})
 		}
 	}
+	return fields
+}
+
+func claudeBillingFieldNames(fields [][2]string) []string {
+	names := make([]string, 0, len(fields))
+	for _, field := range fields {
+		names = append(names, field[0])
+	}
 	return names
+}
+
+func claudeBillingFieldValue(fields [][2]string, name string) string {
+	for _, field := range fields {
+		if field[0] == name {
+			return field[1]
+		}
+	}
+	return ""
+}
+
+// claudeBillingVersion returns cc_version without its fingerprint suffix.
+func claudeBillingVersion(fields [][2]string) string {
+	version := claudeBillingFieldValue(fields, "cc_version")
+	if i := strings.LastIndexByte(version, '.'); i > 0 && strings.Count(version, ".") == 3 {
+		return version[:i]
+	}
+	return version
 }
 
 // claudeBetaDiff lists betas in a that b lacks.

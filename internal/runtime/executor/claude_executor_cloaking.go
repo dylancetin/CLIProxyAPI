@@ -455,6 +455,32 @@ func claudeTurnOriginForEntrypoint(entrypoint string) string {
 	}
 }
 
+// claudeBillingTurnPosition maps the continuity counters (0-based prompt
+// ordinal, 1-based turn ordinal) to Claude Code 2.1.337's cc_prompt_index and
+// cc_turn_index. Each new prompt advances the turn index by one, and the prompt
+// index only for a human-origin turn: an interactive (cli) session goes 1/1,
+// 2/2, ... while an SDK session keeps cc_prompt_index=0 and goes 0/1, 0/2, ...
+// Tool-result continuations reuse the position of the prompt they belong to.
+// Other origins a native passthrough client may report (task notifications,
+// scheduled wakeups) do not count as prompts, so they keep the previous human
+// count, approximated by the prompts before this one.
+func claudeBillingTurnPosition(turnOrigin string, promptOrdinal, turnIndex int) (promptIndex, normalizedTurnIndex int) {
+	if promptOrdinal < 0 {
+		promptOrdinal = 0
+	}
+	if turnIndex < 1 {
+		turnIndex = 1
+	}
+	switch turnOrigin {
+	case "sdk":
+		return 0, turnIndex
+	case "human":
+		return min(promptOrdinal+1, turnIndex), turnIndex
+	default:
+		return min(promptOrdinal, turnIndex), turnIndex
+	}
+}
+
 // generateBillingHeader creates the x-anthropic-billing-header text block that
 // Claude Code prepends to its system prompt. cch is present only on signed paths.
 func generateBillingHeader(cchSigning bool, version, messageText, entrypoint, workload string, isSubagent bool, prevReq, promptID string, turnOrigin ...string) string {
@@ -506,12 +532,7 @@ func generateBillingHeaderWithTurn(cchSigning bool, version, messageText, entryp
 			b.WriteString(turnOrigin)
 			b.WriteByte(';')
 			if includeTurnCounters && promptID != "" {
-				if promptIndex < 0 {
-					promptIndex = 0
-				}
-				if turnIndex < 1 {
-					turnIndex = 1
-				}
+				promptIndex, turnIndex = claudeBillingTurnPosition(turnOrigin, promptIndex, turnIndex)
 				fmt.Fprintf(&b, " cc_prompt_index=%d; cc_turn_index=%d;", promptIndex, turnIndex)
 			}
 		}
@@ -933,12 +954,7 @@ func completeClaudePassthroughBillingTurnFieldsDoc(
 				promptIdx = cCtx.PromptIndex
 				turnIdx = cCtx.TurnIndex
 			}
-			if promptIdx < 0 {
-				promptIdx = 0
-			}
-			if turnIdx < 1 {
-				turnIdx = 1
-			}
+			promptIdx, turnIdx = claudeBillingTurnPosition(extractClaudeBillingTagValue(updated, "cc_turn_origin"), promptIdx, turnIdx)
 			appendTag("cc_prompt_index", fmt.Sprintf("%d", promptIdx))
 			appendTag("cc_turn_index", fmt.Sprintf("%d", turnIdx))
 		}
@@ -1222,18 +1238,14 @@ func claudeCodeIdentityForEntrypoint(entrypoint string) string {
 	return claudeCodeCLIIdentity
 }
 
-const claudeCodeFableReportingOutcomes = `# Reporting outcomes
-
-Report what actually happened, not what you intended. When you say something is done, sent, saved, fixed, or verified, that claim must rest on a result you observed in this session — tool output, the file as it now reads, the page as it now loads — not on what the step should have produced. If you did not check, say you did not check. If any step failed, was skipped, or came back different from what you expected, say so in the first sentence of your report, before anything else, even when the rest of the work succeeded. Never quietly work around a failure in a way that makes it look resolved; a problem the user can see is recoverable, one your summary hides is not. When you stop before the task is complete, your first line says so plainly and names what is left. Do not describe partial work as done, and do not let a summary read as more certain than the evidence behind it.`
-
 func checkSystemInstructionsWithMode(payload []byte, strictMode bool, keepCallerSystemTopLevel ...bool) []byte {
 	keepAtTopLevel := len(keepCallerSystemTopLevel) > 0 && keepCallerSystemTopLevel[0]
-	return checkSystemInstructionsWithSigningMode(payload, strictMode, false, "2.1.321", "cli", "", keepAtTopLevel)
+	return checkSystemInstructionsWithSigningMode(payload, strictMode, false, "2.1.337", "cli", "", keepAtTopLevel)
 }
 
 func checkSystemInstructionsWithModeDoc(doc *ojson.Doc, strictMode bool, keepCallerSystemTopLevel ...bool) bool {
 	keepAtTopLevel := len(keepCallerSystemTopLevel) > 0 && keepCallerSystemTopLevel[0]
-	return checkSystemInstructionsWithSigningModeDoc(doc, strictMode, false, "2.1.321", "cli", "", keepAtTopLevel)
+	return checkSystemInstructionsWithSigningModeDoc(doc, strictMode, false, "2.1.337", "cli", "", keepAtTopLevel)
 }
 
 // checkSystemInstructionsWithSigningMode keeps the top-level system in Claude
@@ -1449,10 +1461,6 @@ func checkSystemInstructionsWithTurnOptionsDoc(
 			}
 			systemBlocks = append(systemBlocks, buildTextBlock(prefixText, prefixCC))
 		}
-	}
-	model := strings.ToLower(strings.TrimSpace(doc.Get("model").String()))
-	if isClaudeFable51Model(model) && !isClaudeProbeOrHelperRequestDoc(doc) {
-		systemBlocks = append(systemBlocks, buildTextBlock(claudeCodeFableReportingOutcomes, nil))
 	}
 	_ = doc.SetRawBytes("system", []byte("["+strings.Join(systemBlocks, ",")+"]"))
 	if strictMode {
@@ -2262,13 +2270,11 @@ func reconcileClaudeCodeSystemPlacementAfterPayloadDoc(doc *ojson.Doc, state cla
 type claudeCodeFableState struct {
 	injectedFallbacks bool
 	injectedDisplay   bool
-	injectedReporting bool
 }
 
 type claudeCodeFableBeforeSnapshot struct {
 	hasFallbacks bool
 	hasDisplay   bool
-	hasReporting bool
 }
 
 func captureClaudeCodeFableBeforeDoc(doc *ojson.Doc) claudeCodeFableBeforeSnapshot {
@@ -2278,7 +2284,6 @@ func captureClaudeCodeFableBeforeDoc(doc *ojson.Doc) claudeCodeFableBeforeSnapsh
 	return claudeCodeFableBeforeSnapshot{
 		hasFallbacks: doc.Get("fallbacks").Exists(),
 		hasDisplay:   doc.Get("thinking.display").Exists(),
-		hasReporting: hasFableReportingBlockDoc(doc),
 	}
 }
 
@@ -2289,33 +2294,7 @@ func captureClaudeCodeFableAfterDoc(before claudeCodeFableBeforeSnapshot, afterD
 	return claudeCodeFableState{
 		injectedFallbacks: !before.hasFallbacks && afterDoc.Get("fallbacks").Exists(),
 		injectedDisplay:   !before.hasDisplay && afterDoc.Get("thinking.display").Exists(),
-		injectedReporting: !before.hasReporting && hasFableReportingBlockDoc(afterDoc),
 	}
-}
-
-func hasFableReportingBlock(body []byte) bool {
-	return hasFableReportingBlockFromSystem(ojson.GetBytesNoCopy(body, "system"))
-}
-
-func hasFableReportingBlockDoc(doc *ojson.Doc) bool {
-	if doc == nil {
-		return false
-	}
-	return hasFableReportingBlockFromSystem(doc.Get("system"))
-}
-
-func hasFableReportingBlockFromSystem(system ojson.Result) bool {
-	if !system.IsArray() {
-		str := strings.ReplaceAll(system.String(), "\u200B", "")
-		return str == claudeCodeFableReportingOutcomes || strings.Contains(str, claudeCodeFableReportingOutcomes)
-	}
-	for _, blk := range system.Array() {
-		text := strings.ReplaceAll(blk.Get("text").String(), "\u200B", "")
-		if text == claudeCodeFableReportingOutcomes {
-			return true
-		}
-	}
-	return false
 }
 
 func captureClaudeCodeFableState(before, after []byte, cloaked bool) claudeCodeFableState {
@@ -2325,13 +2304,12 @@ func captureClaudeCodeFableState(before, after []byte, cloaked bool) claudeCodeF
 	return claudeCodeFableState{
 		injectedFallbacks: !ojson.GetBytesNoCopy(before, "fallbacks").Exists() && ojson.GetBytesNoCopy(after, "fallbacks").Exists(),
 		injectedDisplay:   !ojson.GetBytesNoCopy(before, "thinking.display").Exists() && ojson.GetBytesNoCopy(after, "thinking.display").Exists(),
-		injectedReporting: !hasFableReportingBlock(before) && hasFableReportingBlock(after),
 	}
 }
 
 // reconcileClaudeCodeFableModelAfterPayload reconciles model-specific additions
-// (Opus fallback, thinking.display=updates, and # Reporting outcomes system block)
-// if payload rules rewrite the request model between Fable 5.1 and non-Fable models.
+// (server-side fallback and thinking.display=updates) if payload rules rewrite
+// the request model between Fable 5.1 and other models.
 func reconcileClaudeCodeFableModelAfterPayload(
 	body []byte,
 	fableState claudeCodeFableState,
@@ -2363,7 +2341,7 @@ func reconcileClaudeCodeFableModelAfterPayloadDoc(
 	}
 	changed := false
 
-	// Probes and helpers must never carry Fable additions (Opus fallback, display=updates, reporting block)
+	// Probes and helpers must never carry Fable additions (Opus fallback, display=updates)
 	if isProbeOrHelper {
 		if fableState.injectedFallbacks && !payloadTouchedFallbacks {
 			if doc.Delete("fallbacks") == nil {
@@ -2373,28 +2351,6 @@ func reconcileClaudeCodeFableModelAfterPayloadDoc(
 		if fableState.injectedDisplay && !payloadTouchedDisplay {
 			if doc.Delete("thinking.display") == nil {
 				changed = true
-			}
-		}
-		if fableState.injectedReporting {
-			system := doc.Get("system")
-			if system.IsArray() {
-				blocks := make([]string, 0, len(system.Array()))
-				removed := false
-				for _, blk := range system.Array() {
-					if strings.ReplaceAll(blk.Get("text").String(), "\u200B", "") == claudeCodeFableReportingOutcomes {
-						removed = true
-						continue
-					}
-					blocks = append(blocks, blk.Raw)
-				}
-				if removed {
-					_ = doc.SetRawBytes("system", []byte("["+strings.Join(blocks, ",")+"]"))
-					changed = true
-				}
-			} else if strings.ReplaceAll(system.String(), "\u200B", "") == claudeCodeFableReportingOutcomes {
-				if doc.Delete("system") == nil {
-					changed = true
-				}
 			}
 		}
 		return changed
@@ -2439,32 +2395,6 @@ func reconcileClaudeCodeFableModelAfterPayloadDoc(
 				changed = true
 			}
 		}
-		if !hasFableReportingBlockDoc(doc) {
-			system := doc.Get("system")
-			if system.IsArray() {
-				blocks := make([]string, 0, len(system.Array())+1)
-				for _, blk := range system.Array() {
-					blocks = append(blocks, blk.Raw)
-				}
-				blocks = append(blocks, buildTextBlock(claudeCodeFableReportingOutcomes, nil))
-				_ = doc.SetRawBytes("system", []byte("["+strings.Join(blocks, ",")+"]"))
-				changed = true
-			} else if system.Type == ojson.String {
-				str := system.String()
-				blocks := []string{
-					buildTextBlock(str, nil),
-					buildTextBlock(claudeCodeFableReportingOutcomes, nil),
-				}
-				_ = doc.SetRawBytes("system", []byte("["+strings.Join(blocks, ",")+"]"))
-				changed = true
-			} else if !system.Exists() {
-				blocks := []string{
-					buildTextBlock(claudeCodeFableReportingOutcomes, nil),
-				}
-				_ = doc.SetRawBytes("system", []byte("["+strings.Join(blocks, ",")+"]"))
-				changed = true
-			}
-		}
 		if !isProbeOrHelper {
 			if applyClaudeCloakThinkingDisplayDoc(doc, payloadTouchedDisplay) {
 				changed = true
@@ -2492,29 +2422,6 @@ func reconcileClaudeCodeFableModelAfterPayloadDoc(
 		}
 	}
 
-	// Remove Reporting outcomes if CPA automatically injected it
-	if fableState.injectedReporting {
-		system := doc.Get("system")
-		if system.IsArray() {
-			blocks := make([]string, 0, len(system.Array()))
-			removed := false
-			for _, blk := range system.Array() {
-				if strings.ReplaceAll(blk.Get("text").String(), "\u200B", "") == claudeCodeFableReportingOutcomes {
-					removed = true
-					continue
-				}
-				blocks = append(blocks, blk.Raw)
-			}
-			if removed {
-				_ = doc.SetRawBytes("system", []byte("["+strings.Join(blocks, ",")+"]"))
-				changed = true
-			}
-		} else if strings.ReplaceAll(system.String(), "\u200B", "") == claudeCodeFableReportingOutcomes {
-			if doc.Delete("system") == nil {
-				changed = true
-			}
-		}
-	}
 	return changed
 }
 

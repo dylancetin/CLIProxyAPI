@@ -6,7 +6,7 @@ Cloaked Claude requests (any caller that is not a confirmed native Claude Code c
 Claude Code 2.1.280 does not support this model; version 2.1.290 or newer is required.
 ```
 
-Re-baseline to a current release with the steps below. The 2.1.280 → 2.1.330 bump (`fix(claude): bump Claude Code CLI fingerprint baseline to 2.1.330`) is a worked example.
+Re-baseline to a current release with the steps below. The 2.1.321 → 2.1.337 bump (`fix(claude): bump Claude Code CLI fingerprint baseline to 2.1.337`) is a worked example.
 
 ## 1. Capture the new release
 
@@ -35,13 +35,16 @@ For every captured `/v1/messages` request, the test reports:
 | Captured version differs from the cloak baseline | `helps/claude_device_profile.go` (UA, Stainless package and runtime versions, `DefaultClaudeVersion` fallback), the version in `checkSystemInstructionsWithMode` (`claude_executor_cloaking.go`), and `config.example.yaml` `header-defaults` |
 | `Anthropic-Beta` differs (missing or extra, in order) | `claudeCodeCLIBetas` and the beta constants and `claudeManagedBetaSet` in `claude_executor_request.go` |
 | Header names differ (exact casing) | `claudeWireHeaderCasing`, `applyClaudeHeadersWithNativeProfile` (`claude_executor_request.go`), the HTTP/1.1 order in `helps/utls_client.go`, and the confirmed-client passthrough list |
-| Billing header fields differ | `generateBillingHeader` and `checkSystemInstructionsWithSigningModeAt` (`claude_executor_cloaking.go`) |
+| `x-claude-code-request-class`, `x-claude-1p-request-class`, `x-claude-code-sandy-plover` values or prompt-ID presence differ | the first-party header block in `applyClaudeHeadersWithNativeProfile` (`claude_executor_request.go`) |
+| Billing header fields, `cc_turn_origin`, `cc_prompt_index` or `cc_turn_index` differ | `generateBillingHeaderWithTurn` and `claudeBillingTurnPosition` (`claude_executor_cloaking.go`), and the counters in `helps.BeginClaudeContinuityWithCounters` |
 | `cc_version` fingerprint or `cch` no longer reproduces | `fingerprintSalt` / `computeFingerprint`, `claudeCCHSeed` / `signAnthropicMessagesBody` (`claude_signing.go`) |
 | Identity block or `thinking.display` differs | `claudeCodeCLIIdentity`, `claudeModelUsesProgressDisplay` |
 
-It also logs the native system blocks after billing and identity. The cloak sends only billing and identity, so review them for model-specific blocks that appeared or disappeared (2.1.330 dropped the Fable 5.1 "# Reporting outcomes" block, for example).
+The billing check runs the real cloaking path (`applyCloaking` with a fresh continuity state and the capture's entrypoint), so it covers the turn counters of a session's first prompt. A capture only shows first prompts; the rule for later prompts and tool-result continuations comes from the binary (step 3).
 
-Re-run until it passes. Then add a regression test with the captured values (see `claude_executor_cli_2330_test.go`), update fixtures that pin the old version (`grep -rn 'claude-cli/2\.1\.<old>' --include=*_test.go internal`), and run `go test ./internal/runtime/executor/...`.
+It also logs the native system blocks after billing and identity. The cloak sends only billing and identity, so review them for model-specific blocks that appeared or disappeared (the Fable 5.1 "# Reporting outcomes" block is gone by 2.1.337, for example).
+
+Re-run until it passes. Then add a regression test with the captured values (see `claude_executor_cli_2337_test.go`), update fixtures that pin the old version (`grep -rln '2\.1\.<old>' internal`, including `testdata/` goldens whose `cc_version` fingerprint changes with the version), and run `go test ./internal/runtime/executor/...`. Native clients older than the baseline are no longer treated as plausible device profiles, so fixtures that model a "newer than baseline" client must move above the new version too.
 
 ## 3. Read the binary when the capture is not enough
 
@@ -53,7 +56,9 @@ grep -a -b -o -F 'tool-provenance-2026-10-26' "$B"
 dd if="$B" bs=1 skip=$((OFFSET-1500)) count=3000 2>/dev/null | tr -c '[:print:]' '.'
 ```
 
-Useful anchors include `x-anthropic-billing-header: cc_version=` (billing fields and their conditions), `x-claude-code-request-class` (request classes), and the beta header strings themselves.
+Useful anchors include `x-anthropic-billing-header: cc_version=` (billing fields and their conditions), `x-claude-code-request-class` and `x-claude-1p-request-class` (request classes and the query-source table that maps helpers to first-party classes), `==="human"?1:0` (how `cc_prompt_index`/`cc_turn_index` advance), and the beta header strings themselves.
+
+A string that is still in the binary is not proof that the client sends it. Find the variable it is assigned to (for example `var qer=`), then every import and use of that name; in 2.1.337 the "# Reporting outcomes" text is only compared against when splitting system blocks and is never added to one.
 
 ## 4. Check against the real API before deploying
 

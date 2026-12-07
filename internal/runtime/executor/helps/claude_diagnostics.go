@@ -75,8 +75,11 @@ type ClaudeContinuityContext struct {
 	PreviousMessageID string
 	PreviousRequestID string
 	PromptID          string
-	PromptIndex       int
-	TurnIndex         int
+	// PromptIndex is the 0-based ordinal of the active prompt and TurnIndex
+	// its 1-based ordinal. Both stay fixed for tool-result continuations; the
+	// billing header maps them to cc_prompt_index/cc_turn_index per turn origin.
+	PromptIndex int
+	TurnIndex   int
 	// PinnedDate is the calendar date this session was first seen on. The
 	// cloaked currentDate reminder reuses it so the reminder text stays
 	// byte-stable within a session even when the local date flips mid-session.
@@ -318,10 +321,16 @@ func BeginClaudeContinuity(credentialIdentity, sessionID string, isNewPromptTurn
 }
 
 // BeginClaudeContinuityWithCounters starts one request generation, computes the
-// first-party cc_prompt_index (0-based per user prompt) and cc_turn_index
-// (1-based within each prompt), and reports whether this continuity generation
-// already has a prior committed response (even when diagnostics filtering
-// omitted previousMessageID and the upstream response lacked a Request-Id).
+// prompt counters, and reports whether this continuity generation already has a
+// prior committed response (even when diagnostics filtering omitted
+// previousMessageID and the upstream response lacked a Request-Id).
+//
+// Claude Code 2.1.337 stamps a position on each user prompt when it is typed
+// and every request of that prompt (including tool-result continuations)
+// reuses it. promptIndex is the 0-based ordinal of the active prompt and
+// turnIndex its 1-based ordinal; both stay fixed until a new prompt starts.
+// The billing header maps them to cc_prompt_index/cc_turn_index per turn
+// origin (see claudeBillingTurnPosition in the executor).
 func BeginClaudeContinuityWithCounters(credentialIdentity, sessionID string, isNewPromptTurn bool, explicitPromptID string) (key string, sequence uint64, previousMessageID, previousRequestID, promptID string, promptIndex, turnIndex int, hasPriorCommitted bool) {
 	credentialIdentity = strings.TrimSpace(credentialIdentity)
 	sessionID = strings.TrimSpace(sessionID)
@@ -366,13 +375,13 @@ func BeginClaudeContinuityWithCounters(credentialIdentity, sessionID string, isN
 		turnIndex = 1
 	} else if startedNewPrompt {
 		promptIndex = entry.promptIndex + 1
-		turnIndex = 1
+		turnIndex = entry.turnIndex + 1
 	} else {
 		promptIndex = entry.promptIndex
-		turnIndex = entry.turnIndex + 1
-		if turnIndex < 2 {
-			turnIndex = 2
-		}
+		turnIndex = entry.turnIndex
+	}
+	if turnIndex < 1 {
+		turnIndex = 1
 	}
 
 	hasPriorCommitted = entry.committedSequence > 0 || entry.hasPrompt || entry.previousMessageID != "" || entry.previousRequestID != ""

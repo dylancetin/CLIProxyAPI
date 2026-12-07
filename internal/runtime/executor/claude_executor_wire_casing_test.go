@@ -19,7 +19,9 @@ import (
 // Accept-Encoding, Content-Length) and minus User-Agent. Go hardcodes Host,
 // User-Agent and Content-Length ahead of the sorted block, so those four
 // positions cannot be matched without replacing the request serialiser; the real
-// client carries User-Agent inside the sorted block at index 3.
+// client carries User-Agent inside the sorted block at index 3. The request
+// class, prompt and tools-used headers were added later; 2.1.337 sends
+// x-claude-1p-request-class right after x-app.
 var claudeCode2_1_220WireHeaderOrder = []string{
 	"Accept",
 	"Authorization",
@@ -37,6 +39,7 @@ var claudeCode2_1_220WireHeaderOrder = []string{
 	"anthropic-dangerous-direct-browser-access",
 	"anthropic-version",
 	"x-app",
+	"x-claude-1p-request-class",
 	"x-claude-code-prompt-id",
 	"x-claude-code-request-class",
 	"x-claude-code-sandy-plover",

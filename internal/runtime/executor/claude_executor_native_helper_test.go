@@ -30,7 +30,7 @@ func claudeNativeHelperHeaders(betas, compression string) http.Header {
 		"Accept":            {"application/json"},
 		"Accept-Encoding":   {compression},
 		"Content-Type":      {"application/json"},
-		"User-Agent":        {"claude-cli/2.1.321 (external, cli)"},
+		"User-Agent":        {"claude-cli/2.1.337 (external, cli)"},
 		"X-App":             {"cli"},
 		"Anthropic-Beta":    {betas},
 		"Anthropic-Version": {"2023-06-01"},
@@ -210,10 +210,10 @@ func TestClaudeExecutorHaiku55TitlePreservesNativeSession(t *testing.T) {
 	const betas = "interleaved-thinking-2025-05-14,context-management-2025-06-27,per-turn-control-2026-07-01,mid-conversation-tool-changes-2026-07-01,inline-tools-2026-09-15,advisor-tool-2026-03-01,thinking-token-count-2026-05-13,effort-2025-11-24,structured-outputs-2025-12-15"
 	headers := claudeNativeHelperHeaders(betas, "gzip, deflate, br, zstd")
 	headers.Del("X-Client-Request-Id")
-	headers.Set("User-Agent", "claude-cli/2.1.330 (external, t3-code, agent-sdk/0.3.321)")
+	headers.Set("User-Agent", "claude-cli/2.1.340 (external, t3-code, agent-sdk/0.3.321)")
 	headers.Set("X-Stainless-Os", "Linux")
 	headers.Set("X-Stainless-Arch", "x64")
-	payload := []byte(`{"model":"claude-haiku-5-5","max_tokens":128000,"messages":[{"role":"user","content":[{"type":"text","text":"hello"}]}],"metadata":{"user_id":` + fmt.Sprintf("%q", claudeNativeHelperUserID) + `},"system":[{"type":"text","text":"x-anthropic-billing-header: cc_version=2.1.330.abc; cc_entrypoint=t3-code;"},{"type":"text","text":"You are a Claude agent, built on Anthropic's Claude Agent SDK."},{"type":"text","text":"Return a short title."}],"tools":[],"output_config":{"effort":"medium","format":{"type":"json_schema","schema":{"type":"object","properties":{"title":{"type":"string"}},"required":["title"],"additionalProperties":false}}},"stream":true}`)
+	payload := []byte(`{"model":"claude-haiku-5-5","max_tokens":128000,"messages":[{"role":"user","content":[{"type":"text","text":"hello"}]}],"metadata":{"user_id":` + fmt.Sprintf("%q", claudeNativeHelperUserID) + `},"system":[{"type":"text","text":"x-anthropic-billing-header: cc_version=2.1.340.abc; cc_entrypoint=t3-code;"},{"type":"text","text":"You are a Claude agent, built on Anthropic's Claude Agent SDK."},{"type":"text","text":"Return a short title."}],"tools":[],"output_config":{"effort":"medium","format":{"type":"json_schema","schema":{"type":"object","properties":{"title":{"type":"string"}},"required":["title"],"additionalProperties":false}}},"stream":true}`)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		for _, name := range []string{"User-Agent", "X-Stainless-Os", "X-Stainless-Arch", "X-Claude-Code-Session-Id"} {
 			if got, want := r.Header.Get(name), headers.Get(name); got != want {
