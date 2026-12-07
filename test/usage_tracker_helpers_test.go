@@ -6,14 +6,12 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,6 +19,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MoeForge/moego/json"
+	"github.com/MoeForge/moego/ojson"
+	"github.com/MoeForge/moego/regexp"
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/api"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
@@ -30,7 +31,6 @@ import (
 	sdkaccess "github.com/router-for-me/CLIProxyAPI/v8/sdk/access"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
-	"github.com/tidwall/gjson"
 	"golang.org/x/crypto/bcrypt"
 	_ "modernc.org/sqlite"
 )
@@ -273,7 +273,7 @@ func (u *e2eUpstream) claudeHandler(w http.ResponseWriter, r *http.Request) {
 	tokens := e2eTokensFor(index, e2eClaudeProvider)
 	usageJSON := fmt.Sprintf(`{"input_tokens":%d,"cache_read_input_tokens":%d,"cache_creation_input_tokens":%d,"output_tokens":%d}`,
 		tokens.InputUncached, tokens.InputCacheRead, tokens.InputCacheWrite, tokens.OutputOther)
-	if !gjson.GetBytes(body, "stream").Bool() {
+	if !ojson.GetBytes(body, "stream").Bool() {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprintf(w, `{"id":"msg_e2e_%d","type":"message","role":"assistant","model":%q,"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","stop_sequence":null,"usage":%s}`,
 			index, req.Model, usageJSON)
@@ -320,7 +320,7 @@ func (u *e2eUpstream) compatHandler(w http.ResponseWriter, r *http.Request) {
 	completion := tokens.OutputOther + tokens.OutputReasoning
 	usageJSON := fmt.Sprintf(`{"prompt_tokens":%d,"completion_tokens":%d,"total_tokens":%d,"prompt_tokens_details":{"cached_tokens":%d},"completion_tokens_details":{"reasoning_tokens":%d}}`,
 		prompt, completion, prompt+completion, tokens.InputCacheRead, tokens.OutputReasoning)
-	if !gjson.GetBytes(body, "stream").Bool() {
+	if !ojson.GetBytes(body, "stream").Bool() {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprintf(w, `{"id":"chatcmpl-e2e-%d","object":"chat.completion","created":1,"model":%q,"choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":%s}`,
 			index, req.Model, usageJSON)
