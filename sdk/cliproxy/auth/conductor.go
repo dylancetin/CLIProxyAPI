@@ -286,6 +286,9 @@ type Manager struct {
 	// autoRefreshInFlight counts auto-refresh workers still refreshing or persisting under m.mu.
 	autoRefreshInFlight int
 	autoRefreshIdleCh   chan struct{}
+	// claudeQuotaProbe throttles background re-checks of Claude credentials in
+	// an active credential_quota cooldown (see claude_quota_probe.go).
+	claudeQuotaProbe claudeQuotaProbeState
 
 	// refreshLocks serializes credential refresh and request-auth preparation
 	// per auth ID so concurrent refreshes, 401 recoveries, and preparations do

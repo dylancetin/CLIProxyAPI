@@ -137,6 +137,12 @@ type ClaudeConfig struct {
 	// KV) is active, session date pins are persisted permanently and
 	// session-date-pin-days is ignored.
 	SessionDatePinDays *int `yaml:"session-date-pin-days" json:"session-date-pin-days"`
+	// QuotaProbeIntervalSeconds controls how often a Claude OAuth credential in an
+	// active credential-scoped quota cooldown is re-checked upstream with a minimal,
+	// credential-pinned verification request, so an early upstream limit reset
+	// releases the local cooldown before its recorded deadline. A nil value (unset)
+	// defaults to 300 seconds; an explicit 0 or a negative value disables probing.
+	QuotaProbeIntervalSeconds *int `yaml:"quota-probe-interval-seconds,omitempty" json:"quota-probe-interval-seconds,omitempty"`
 	// OAuthIncludeCreateAPIKey controls whether new Claude OAuth authorization
 	// URLs request the org:create_api_key scope in addition to ClaudeOAuthScope.
 	// Nil defaults to true to match native Claude Code.
@@ -191,6 +197,28 @@ func (c ClaudeConfig) SessionDatePinRetention() time.Duration {
 		days = maxDays
 	}
 	return time.Duration(days) * 24 * time.Hour
+}
+
+// DefaultClaudeQuotaProbeIntervalSeconds is the Claude quota cooldown probe
+// interval applied when quota-probe-interval-seconds is not configured.
+const DefaultClaudeQuotaProbeIntervalSeconds = 300
+
+// QuotaProbeInterval returns the effective Claude quota cooldown probe interval.
+// An unset value defaults to 300 seconds; an explicit zero or negative value
+// disables probing and returns 0.
+func (c ClaudeConfig) QuotaProbeInterval() time.Duration {
+	seconds := DefaultClaudeQuotaProbeIntervalSeconds
+	if c.QuotaProbeIntervalSeconds != nil {
+		seconds = *c.QuotaProbeIntervalSeconds
+	}
+	if seconds <= 0 {
+		return 0
+	}
+	maxSeconds := int(time.Duration(math.MaxInt64) / time.Second)
+	if seconds > maxSeconds {
+		seconds = maxSeconds
+	}
+	return time.Duration(seconds) * time.Second
 }
 
 // ClaudeHeaderDefaults configures the measured Claude Code software baseline.

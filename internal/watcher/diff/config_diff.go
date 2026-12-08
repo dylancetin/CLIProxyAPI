@@ -225,6 +225,9 @@ func BuildConfigChangeDetails(oldCfg, newCfg *config.Config) []string {
 	if oldCfg.Claude.ServerSideFallback != newCfg.Claude.ServerSideFallback {
 		changes = append(changes, fmt.Sprintf("claude.server-side-fallback: %t -> %t", oldCfg.Claude.ServerSideFallback, newCfg.Claude.ServerSideFallback))
 	}
+	if oldProbe, newProbe := oldCfg.Claude.QuotaProbeInterval(), newCfg.Claude.QuotaProbeInterval(); oldProbe != newProbe {
+		changes = append(changes, fmt.Sprintf("claude.quota-probe-interval-seconds: %s -> %s", oldProbe, newProbe))
+	}
 	if strings.TrimSpace(oldCfg.Claude.Cloak.Entrypoint) != strings.TrimSpace(newCfg.Claude.Cloak.Entrypoint) {
 		changes = append(changes, fmt.Sprintf("claude.cloak.entrypoint: %s -> %s", displayOptionalValue(oldCfg.Claude.Cloak.Entrypoint), displayOptionalValue(newCfg.Claude.Cloak.Entrypoint)))
 	}

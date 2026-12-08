@@ -590,6 +590,15 @@ upstream:
     # the entire credential across all sibling models. Default is false.
     model-level-cooling: false
 
+    # Seconds between upstream re-checks of a Claude OAuth credential that is in a
+    # credential-wide quota cooldown (for example after a 5-hour limit 429). Each probe is a
+    # minimal, credential-pinned verification request (a cheap haiku model when available);
+    # a completed response releases the cooldown early, so an upstream limit reset is picked
+    # up without waiting for the recorded reset time. A probe that is still rate limited
+    # re-arms the cooldown from the fresh upstream headers. API-key credentials are not probed.
+    # Default 300; 0 (or a negative value) disables probing.
+    # quota-probe-interval-seconds: 300
+
     # When true, enable Codex client tool_search on Claude Responses routes. Credentials on
     # api.anthropic.com (or keys with native-tool-search: true) receive it as Anthropic native
     # tool search (defer_loading + tool_reference), which keeps the prompt-cache prefix stable

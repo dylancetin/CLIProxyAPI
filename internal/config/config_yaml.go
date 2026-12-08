@@ -494,9 +494,9 @@ func isKnownDefaultValue(path []string, node *yaml.Node) bool {
 		return false
 	}
 
-	// session-date-pin-days is pointer-backed: only an explicit zero is
-	// preserved; the default value must not pollute saves.
-	if len(path) > 0 && path[len(path)-1] == "session-date-pin-days" && node != nil && node.Kind == yaml.ScalarNode && node.Tag == "!!int" && node.Value == "0" {
+	// session-date-pin-days and quota-probe-interval-seconds are pointer-backed:
+	// an explicit zero is meaningful and must be preserved.
+	if len(path) > 0 && (path[len(path)-1] == "session-date-pin-days" || path[len(path)-1] == "quota-probe-interval-seconds") && node != nil && node.Kind == yaml.ScalarNode && node.Tag == "!!int" && node.Value == "0" {
 		return false
 	}
 
@@ -512,6 +512,9 @@ func isKnownDefaultValue(path []string, node *yaml.Node) bool {
 	// survive the zero-value check below, or the new key is never written.
 	if node != nil && node.Kind == yaml.MappingNode {
 		if pinIdx := findMapKeyIndex(node, "session-date-pin-days"); pinIdx >= 0 {
+			return false
+		}
+		if probeIdx := findMapKeyIndex(node, "quota-probe-interval-seconds"); probeIdx >= 0 {
 			return false
 		}
 		for i := 0; i+1 < len(node.Content); i += 2 {
