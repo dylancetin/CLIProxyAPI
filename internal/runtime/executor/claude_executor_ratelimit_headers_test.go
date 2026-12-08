@@ -277,13 +277,8 @@ func TestClaudeMessagesRoute_Ordinary429PassthroughRatelimitHeaders(t *testing.T
 					t.Fatalf("Set-Cookie leaked to client: %q", got)
 				}
 
-				if !passthrough {
-					if got := recorder.Header().Get("Anthropic-Ratelimit-Unified-Status"); got != "" {
-						t.Fatalf("passthrough=false leaked Anthropic-Ratelimit-Unified-Status = %q", got)
-					}
-					return
-				}
-
+				// Unified rate-limit headers are informational and reach the client
+				// regardless of passthrough-headers so Claude Code can show the limit.
 				if got := recorder.Header().Get("Anthropic-Ratelimit-Unified-Status"); got != "rejected" {
 					t.Fatalf("Anthropic-Ratelimit-Unified-Status = %q, want rejected", got)
 				}

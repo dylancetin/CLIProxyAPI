@@ -131,22 +131,8 @@ func (h *BaseAPIHandler) WriteErrorResponse(c *gin.Context, msg *interfaces.Erro
 			c.Writer.Header().Add("Retry-After", value)
 		}
 	}
-	if msg != nil && msg.Addon != nil && PassthroughHeadersEnabled(h.CurrentConfig()) {
-		for key, values := range msg.Addon {
-			if len(values) == 0 || IsCPAReservedResponseHeader(key) {
-				continue
-			}
-			// A locally trusted cooldown deadline outranks the raw upstream
-			// Retry-After / Retry-After-Ms; keep the value written above.
-			canonicalKey := http.CanonicalHeaderKey(key)
-			if coreauth.HasTrustedRetryDeadline(msg.Error) && (canonicalKey == "Retry-After" || canonicalKey == "Retry-After-Ms") {
-				continue
-			}
-			c.Writer.Header().Del(key)
-			for _, value := range values {
-				c.Writer.Header().Add(key, value)
-			}
-		}
+	if msg != nil {
+		WriteErrorAddonHeaders(c.Writer.Header(), msg.Addon, msg.Error, PassthroughHeadersEnabled(h.CurrentConfig()))
 	}
 
 	errText := http.StatusText(status)
@@ -200,9 +186,10 @@ func (h *BaseAPIHandler) writeDirectErrorResponse(c *gin.Context, status int, ms
 			c.Writer.Header().Add("Retry-After", value)
 		}
 	}
-	if msg != nil && msg.Addon != nil && PassthroughHeadersEnabled(h.CurrentConfig()) {
+	if msg != nil && msg.Addon != nil {
+		passthrough := PassthroughHeadersEnabled(h.CurrentConfig())
 		for key, values := range FilterUpstreamHeaders(msg.Addon) {
-			if len(values) == 0 || IsCPAReservedResponseHeader(key) || hasHeaderIgnoreCase(msg.Headers, key) {
+			if len(values) == 0 || !errorAddonHeaderAllowed(key, passthrough) || hasHeaderIgnoreCase(msg.Headers, key) {
 				continue
 			}
 			canonicalKey := http.CanonicalHeaderKey(key)

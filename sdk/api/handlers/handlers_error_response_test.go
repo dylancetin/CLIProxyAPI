@@ -1156,3 +1156,79 @@ func TestBuildErrorResponseBodyWithError_TOSViolationNonJSONPreservesCodeAndAppe
 		}
 	})
 }
+
+func TestWriteErrorResponse_UnifiedRateLimitHeadersWithoutPassthrough(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, passthrough := range []bool{false, true} {
+		t.Run(map[bool]string{false: "passthrough_off", true: "passthrough_on"}[passthrough], func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+
+			handler := NewBaseAPIHandlers(&sdkconfig.SDKConfig{PassthroughHeaders: passthrough}, nil)
+			handler.WriteErrorResponse(c, &interfaces.ErrorMessage{
+				StatusCode: http.StatusTooManyRequests,
+				Error:      errors.New("rate limit"),
+				Addon: http.Header{
+					"Retry-After":                                      {"30"},
+					"X-Request-Id":                                     {"req-1"},
+					"Anthropic-Ratelimit-Unified-Status":               {"rejected"},
+					"Anthropic-Ratelimit-Unified-Reset":                {"1900000000"},
+					"Anthropic-Ratelimit-Unified-Representative-Claim": {"seven_day"},
+					"Anthropic-Ratelimit-Tokens-Remaining":             {"0"},
+				},
+			})
+
+			if recorder.Code != http.StatusTooManyRequests {
+				t.Fatalf("status = %d, want %d", recorder.Code, http.StatusTooManyRequests)
+			}
+			for key, want := range map[string]string{
+				"Anthropic-Ratelimit-Unified-Status":               "rejected",
+				"Anthropic-Ratelimit-Unified-Reset":                "1900000000",
+				"Anthropic-Ratelimit-Unified-Representative-Claim": "seven_day",
+			} {
+				if got := recorder.Header().Get(key); got != want {
+					t.Fatalf("%s = %q, want %q", key, got, want)
+				}
+			}
+			for key, wantOn := range map[string]string{
+				"Retry-After":                          "30",
+				"X-Request-Id":                         "req-1",
+				"Anthropic-Ratelimit-Tokens-Remaining": "0",
+			} {
+				want := ""
+				if passthrough {
+					want = wantOn
+				}
+				if got := recorder.Header().Get(key); got != want {
+					t.Fatalf("%s = %q, want %q", key, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestWriteErrorResponse_ModelCooldownUnifiedHeadersWithoutPassthrough(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+
+	msg := executionErrorMessage(coreauth.NewModelCooldownError("claude-sonnet-4-6", "claude", 6*time.Hour))
+	msg.Addon.Set("Retry-After", "5")
+	handler := NewBaseAPIHandlers(nil, nil)
+	handler.WriteErrorResponse(c, msg)
+
+	if got := recorder.Header().Values("Retry-After"); len(got) != 1 || got[0] != "21600" {
+		t.Fatalf("Retry-After = %#v, want trusted [21600]", got)
+	}
+	if got := recorder.Header().Get("Anthropic-Ratelimit-Unified-Status"); got != "rejected" {
+		t.Fatalf("Anthropic-Ratelimit-Unified-Status = %q, want rejected", got)
+	}
+	if got := recorder.Header().Get("Anthropic-Ratelimit-Unified-Representative-Claim"); got != "seven_day" {
+		t.Fatalf("Anthropic-Ratelimit-Unified-Representative-Claim = %q, want seven_day", got)
+	}
+	if got := recorder.Header().Get("Anthropic-Ratelimit-Unified-Reset"); got == "" {
+		t.Fatal("Anthropic-Ratelimit-Unified-Reset is empty, want cooldown deadline")
+	}
+}

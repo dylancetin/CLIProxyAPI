@@ -302,13 +302,8 @@ func TestClaudeCooldownMessagesRoute_PassthroughUnifiedRateLimitHeaders(t *testi
 					t.Fatalf("Retry-After = %q, want positive seconds", recorder.Header().Get("Retry-After"))
 				}
 
-				if !passthrough {
-					if got := recorder.Header().Get("Anthropic-Ratelimit-Unified-Status"); got != "" {
-						t.Fatalf("passthrough=false leaked Anthropic-Ratelimit-Unified-Status = %q", got)
-					}
-					return
-				}
-
+				// Unified rate-limit headers reach Claude Code regardless of
+				// passthrough-headers, so it can show the limit and reset time.
 				if got := recorder.Header().Get("Anthropic-Ratelimit-Unified-Status"); got != "rejected" {
 					t.Fatalf("Anthropic-Ratelimit-Unified-Status = %q, want rejected", got)
 				}
@@ -369,5 +364,86 @@ func TestClaudeCooldownPreservesUpstreamResetTextWhileAppendingRetryAfter(t *tes
 	wantMessage := "Rate limit reached. Your quota will reset after 2h. (retry after 17m4s)"
 	if got := ojson.GetBytesNoCopy(recorder.Body.Bytes(), "error.message").String(); got != wantMessage {
 		t.Fatalf("error.message = %q, want %q", got, wantMessage)
+	}
+}
+
+// upstreamUnifiedRateLimitTestError mimics the Claude executor's unified 429:
+// credential scoped, with a reset hint and only anthropic-ratelimit-* headers.
+type upstreamUnifiedRateLimitTestError struct {
+	headers    http.Header
+	retryAfter time.Duration
+}
+
+func (e *upstreamUnifiedRateLimitTestError) Error() string {
+	return `{"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your account's rate limit. Please try again later."}}`
+}
+func (e *upstreamUnifiedRateLimitTestError) StatusCode() int            { return http.StatusTooManyRequests }
+func (e *upstreamUnifiedRateLimitTestError) Headers() http.Header       { return e.headers.Clone() }
+func (e *upstreamUnifiedRateLimitTestError) IsCredentialScoped() bool   { return true }
+func (e *upstreamUnifiedRateLimitTestError) RetryAfter() *time.Duration { return &e.retryAfter }
+
+type upstreamUnifiedRateLimitTestExecutor struct {
+	preFTKeepAliveClaudeExecutor
+	err error
+}
+
+func (*upstreamUnifiedRateLimitTestExecutor) Identifier() string { return "claude" }
+
+func (e *upstreamUnifiedRateLimitTestExecutor) Execute(context.Context, *coreauth.Auth, coreexecutor.Request, coreexecutor.Options) (coreexecutor.Response, error) {
+	return coreexecutor.Response{}, e.err
+}
+
+func (e *upstreamUnifiedRateLimitTestExecutor) ExecuteStream(context.Context, *coreauth.Auth, coreexecutor.Request, coreexecutor.Options) (*coreexecutor.StreamResult, error) {
+	return nil, e.err
+}
+
+func TestClaudeMessagesRoute_UpstreamUnifiedRateLimitHeadersWithoutPassthrough(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	reset := strconv.FormatInt(time.Now().Add(3*time.Hour).Unix(), 10)
+	for _, streaming := range []bool{false, true} {
+		t.Run("stream_"+strconv.FormatBool(streaming), func(t *testing.T) {
+			executor := &upstreamUnifiedRateLimitTestExecutor{err: &upstreamUnifiedRateLimitTestError{
+				retryAfter: 3 * time.Hour,
+				headers: http.Header{
+					"Anthropic-Ratelimit-Unified-Status":               {"rejected"},
+					"Anthropic-Ratelimit-Unified-Reset":                {reset},
+					"Anthropic-Ratelimit-Unified-Representative-Claim": {"five_hour"},
+					"Anthropic-Ratelimit-Unified-5h-Status":            {"rejected"},
+					"Anthropic-Ratelimit-Unified-5h-Reset":             {reset},
+				},
+			}}
+			manager := coreauth.NewManager(nil, &coreauth.RoundRobinSelector{}, nil)
+			manager.RegisterExecutor(executor)
+			model := "upstream-unified-429-model-" + strconv.FormatBool(streaming)
+			authID := "upstream-unified-429-auth-" + strconv.FormatBool(streaming)
+			if _, errRegister := manager.Register(context.Background(), &coreauth.Auth{ID: authID, Provider: "claude", Status: coreauth.StatusActive}); errRegister != nil {
+				t.Fatalf("register auth: %v", errRegister)
+			}
+			registry.GetGlobalRegistry().RegisterClient(authID, "claude", []*registry.ModelInfo{{ID: model}})
+			t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(authID) })
+
+			handler := NewClaudeCodeAPIHandler(handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager))
+			router := gin.New()
+			router.POST("/v1/messages", handler.ClaudeMessages)
+			requestBody := `{"model":"` + model + `","messages":[{"role":"user","content":"hi"}],"stream":` + strconv.FormatBool(streaming) + `}`
+			request := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(requestBody))
+			request.Header.Set("Content-Type", "application/json")
+			recorder := httptest.NewRecorder()
+			router.ServeHTTP(recorder, request)
+
+			if recorder.Code != http.StatusTooManyRequests {
+				t.Fatalf("status = %d, want 429; body=%s", recorder.Code, recorder.Body.String())
+			}
+			for key, want := range map[string]string{
+				"Anthropic-Ratelimit-Unified-Status":               "rejected",
+				"Anthropic-Ratelimit-Unified-Reset":                reset,
+				"Anthropic-Ratelimit-Unified-Representative-Claim": "five_hour",
+				"Anthropic-Ratelimit-Unified-5h-Status":            "rejected",
+			} {
+				if got := recorder.Header().Get(key); got != want {
+					t.Fatalf("%s = %q, want %q; headers=%v", key, got, want, recorder.Header())
+				}
+			}
+		})
 	}
 }

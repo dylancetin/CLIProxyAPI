@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1030,4 +1031,110 @@ func TestClaudeErrorNormalizesGoogleTokenExceededToPromptIsTooLong(t *testing.T)
 			t.Fatalf("message = %q, want %q", message, outputLimitMsg)
 		}
 	})
+}
+
+func TestWriteClaudeErrorResponse_UnifiedRateLimitHeadersWithoutPassthrough(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	unified := map[string]string{
+		"Anthropic-Ratelimit-Unified-Status":               "rejected",
+		"Anthropic-Ratelimit-Unified-Reset":                "1900000000",
+		"Anthropic-Ratelimit-Unified-Representative-Claim": "five_hour",
+		"Anthropic-Ratelimit-Unified-5h-Status":            "rejected",
+	}
+	for _, passthrough := range []bool{false, true} {
+		t.Run("passthrough_"+map[bool]string{false: "off", true: "on"}[passthrough], func(t *testing.T) {
+			addon := http.Header{
+				"Retry-After":       {"300"},
+				"X-Upstream-Random": {"leak"},
+				// Non-canonical spelling must still be recognized.
+				"anthropic-ratelimit-unified-overage-status": {"rejected"},
+			}
+			for key, value := range unified {
+				addon.Set(key, value)
+			}
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			handler := NewClaudeCodeAPIHandler(handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{PassthroughHeaders: passthrough}, nil))
+			handler.WriteErrorResponse(c, &interfaces.ErrorMessage{
+				StatusCode: http.StatusTooManyRequests,
+				Error:      errors.New(`{"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your account's rate limit."}}`),
+				Addon:      addon,
+			})
+
+			if recorder.Code != http.StatusTooManyRequests {
+				t.Fatalf("status = %d, want 429", recorder.Code)
+			}
+			for key, want := range unified {
+				if got := recorder.Header().Get(key); got != want {
+					t.Fatalf("%s = %q, want %q", key, got, want)
+				}
+			}
+			if got := recorder.Header().Values("anthropic-ratelimit-unified-overage-status"); len(got) != 1 || got[0] != "rejected" {
+				t.Fatalf("non-canonical overage status = %#v, want [rejected]", got)
+			}
+			wantRandom, wantRetryAfter := "", ""
+			if passthrough {
+				wantRandom, wantRetryAfter = "leak", "300"
+			}
+			if got := recorder.Header().Get("X-Upstream-Random"); got != wantRandom {
+				t.Fatalf("X-Upstream-Random = %q, want %q", got, wantRandom)
+			}
+			if got := recorder.Header().Get("Retry-After"); got != wantRetryAfter {
+				t.Fatalf("Retry-After = %q, want %q", got, wantRetryAfter)
+			}
+		})
+	}
+}
+
+func TestWriteClaudeErrorResponse_LocalCooldownUnifiedHeadersWithoutPassthrough(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, passthrough := range []bool{false, true} {
+		t.Run("passthrough_"+map[bool]string{false: "off", true: "on"}[passthrough], func(t *testing.T) {
+			msg := handlers.ExecutionErrorMessage(coreauth.NewModelCooldownError("claude-sonnet-4-6", "claude", 2*time.Hour))
+			msg.Addon.Set("Retry-After", "5")
+			msg.Addon.Set("Retry-After-Ms", "5000")
+			msg.Addon.Set("X-Upstream-Random", "leak")
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			handler := NewClaudeCodeAPIHandler(handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{PassthroughHeaders: passthrough}, nil))
+
+			before := time.Now().Unix()
+			handler.WriteErrorResponse(c, msg)
+			after := time.Now().Unix()
+
+			if recorder.Code != http.StatusTooManyRequests {
+				t.Fatalf("status = %d, want 429", recorder.Code)
+			}
+			// The trusted local cooldown deadline keeps precedence over Addon values.
+			if got := recorder.Header().Values("Retry-After"); len(got) != 1 || got[0] != "7200" {
+				t.Fatalf("Retry-After = %#v, want trusted [7200]", got)
+			}
+			if got := recorder.Header().Get("Retry-After-Ms"); got != "" {
+				t.Fatalf("Retry-After-Ms = %q, want empty under a trusted deadline", got)
+			}
+			for key, want := range map[string]string{
+				"Anthropic-Ratelimit-Unified-Status":               "rejected",
+				"Anthropic-Ratelimit-Unified-Representative-Claim": "five_hour",
+				"Anthropic-Ratelimit-Unified-Overage-Status":       "rejected",
+				"Anthropic-Ratelimit-Unified-5h-Status":            "rejected",
+			} {
+				if got := recorder.Header().Get(key); got != want {
+					t.Fatalf("%s = %q, want %q", key, got, want)
+				}
+			}
+			resetAt, errReset := strconv.ParseInt(recorder.Header().Get("Anthropic-Ratelimit-Unified-Reset"), 10, 64)
+			if errReset != nil || resetAt < before+7200 || resetAt > after+7200 {
+				t.Fatalf("Anthropic-Ratelimit-Unified-Reset = %q, want cooldown deadline", recorder.Header().Get("Anthropic-Ratelimit-Unified-Reset"))
+			}
+			wantRandom := ""
+			if passthrough {
+				wantRandom = "leak"
+			}
+			if got := recorder.Header().Get("X-Upstream-Random"); got != wantRandom {
+				t.Fatalf("X-Upstream-Random = %q, want %q", got, wantRandom)
+			}
+		})
+	}
 }

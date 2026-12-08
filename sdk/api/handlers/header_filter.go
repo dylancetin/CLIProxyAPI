@@ -3,6 +3,8 @@ package handlers
 import (
 	"net/http"
 	"strings"
+
+	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
 
 // gatewayHeaderPrefixes lists header name prefixes injected by known AI gateway
@@ -50,6 +52,48 @@ var cpaReservedResponseHeaders = map[string]struct{}{
 func IsCPAReservedResponseHeader(name string) bool {
 	_, reserved := cpaReservedResponseHeaders[http.CanonicalHeaderKey(name)]
 	return reserved
+}
+
+// IsClaudeUnifiedRateLimitHeader reports whether name is an Anthropic unified
+// rate-limit header (anthropic-ratelimit-unified-*). These carry quota state and
+// reset times only; Claude Code needs them on a 429 to tell a usage limit apart
+// from a transient throttle, so error responses forward them even when
+// passthrough-headers is disabled.
+func IsClaudeUnifiedRateLimitHeader(name string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(name)), "anthropic-ratelimit-unified-")
+}
+
+// errorAddonHeaderAllowed reports whether an error Addon header may reach the
+// client: every non-reserved header with passthrough enabled, otherwise only the
+// Anthropic unified rate-limit headers.
+func errorAddonHeaderAllowed(name string, passthrough bool) bool {
+	if IsCPAReservedResponseHeader(name) {
+		return false
+	}
+	return passthrough || IsClaudeUnifiedRateLimitHeader(name)
+}
+
+// WriteErrorAddonHeaders copies the allowed error Addon headers into dst,
+// replacing existing values. A locally trusted cooldown deadline on cause
+// outranks the raw upstream Retry-After / Retry-After-Ms, so those are skipped.
+func WriteErrorAddonHeaders(dst, addon http.Header, cause error, passthrough bool) {
+	if dst == nil || len(addon) == 0 {
+		return
+	}
+	trustedDeadline := coreauth.HasTrustedRetryDeadline(cause)
+	for key, values := range addon {
+		if len(values) == 0 || !errorAddonHeaderAllowed(key, passthrough) {
+			continue
+		}
+		canonicalKey := http.CanonicalHeaderKey(key)
+		if trustedDeadline && (canonicalKey == "Retry-After" || canonicalKey == "Retry-After-Ms") {
+			continue
+		}
+		dst.Del(key)
+		for _, value := range values {
+			dst.Add(key, value)
+		}
+	}
 }
 
 // FilterUpstreamHeaders returns a copy of src with hop-by-hop and security-sensitive
