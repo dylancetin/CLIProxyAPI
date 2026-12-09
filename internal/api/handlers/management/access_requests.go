@@ -28,8 +28,9 @@ import (
 //     with {"name", "key", "scopes"}. The engine answers with a request id.
 //  2. A management client (the desktop app) long-polls
 //     GET /v8/management/access/requests and asks the user.
-//  3. Approving adds the key to access.api-keys and records a grant, so the
-//     app can be listed and revoked later. The app learns the outcome from
+//  3. Approving adds the key to access.api-keys, names it in
+//     access.api-key-names, and records a grant, so the app can be listed
+//     and revoked later. The app learns the outcome from
 //     GET /access/requests/:id and then uses its key as a normal API key.
 //
 // Requests are only accepted from loopback peers, and only while a
@@ -552,6 +553,12 @@ func (h *Handler) ApproveAccessRequest(c *gin.Context) {
 	if !slices.Contains(h.cfg.APIKeys, req.key) {
 		h.cfg.APIKeys = append(h.cfg.APIKeys, req.key)
 	}
+	// Name the key after the app in the same save so management clients
+	// show it without relying on the grants file.
+	if h.cfg.APIKeyNames == nil {
+		h.cfg.APIKeyNames = map[string]string{}
+	}
+	h.cfg.APIKeyNames[hashKey(req.key)] = req.Name
 	snapshot, saved := h.saveConfigAndSnapshotLocked(c)
 	h.mu.Unlock()
 	if !saved {
@@ -634,7 +641,8 @@ func (h *Handler) ListAccessGrants(c *gin.Context) {
 }
 
 // RevokeAccessGrant handles DELETE /v8/management/access/grants/:id: it removes
-// the app's key from access.api-keys and forgets the grant.
+// the app's key from access.api-keys (and its access.api-key-names entry) and
+// forgets the grant.
 func (h *Handler) RevokeAccessGrant(c *gin.Context) {
 	b := h.access()
 	b.mu.Lock()
@@ -650,6 +658,7 @@ func (h *Handler) RevokeAccessGrant(c *gin.Context) {
 
 	h.mu.Lock()
 	h.cfg.APIKeys = slices.DeleteFunc(h.cfg.APIKeys, func(key string) bool { return hashKey(key) == grant.KeyHash })
+	delete(h.cfg.APIKeyNames, grant.KeyHash)
 	snapshot, saved := h.saveConfigAndSnapshotLocked(c)
 	h.mu.Unlock()
 	if !saved {

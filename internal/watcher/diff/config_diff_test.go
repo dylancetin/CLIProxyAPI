@@ -1049,3 +1049,19 @@ func TestBuildConfigChangeDetails_VertexRequestScopedErrors(t *testing.T) {
 		t.Fatalf("expected no diff between nil and empty RequestScopedErrors slices, got %v", noDiff)
 	}
 }
+
+func TestBuildConfigChangeDetails_APIKeyNamesRedacted(t *testing.T) {
+	hash := strings.Repeat("a", 64)
+	oldCfg := &config.Config{}
+	newCfg := &config.Config{APIKeyNames: map[string]string{hash: "Secret laptop"}}
+	details := BuildConfigChangeDetails(oldCfg, newCfg)
+	expectContains(t, details, "api-key-names: updated (0 -> 1 entries)")
+	for _, detail := range details {
+		if strings.Contains(detail, hash) || strings.Contains(detail, "Secret laptop") {
+			t.Fatalf("detail leaks a name entry: %q", detail)
+		}
+	}
+	if details := BuildConfigChangeDetails(newCfg, &config.Config{APIKeyNames: map[string]string{hash: "Secret laptop"}}); len(details) != 0 {
+		t.Fatalf("unchanged names reported: %v", details)
+	}
+}

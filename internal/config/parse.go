@@ -189,6 +189,7 @@ func (cfg *Config) sanitizeStartupConfig() {
 	cfg.SanitizeOAuthSettings()
 	cfg.SanitizeOAuthRequestScopedErrors()
 	cfg.SanitizePayloadRules()
+	cfg.APIKeyNames = NormalizeAPIKeyNames(cfg.APIKeyNames)
 
 }
 

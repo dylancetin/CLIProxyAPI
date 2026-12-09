@@ -177,6 +177,12 @@ func (h *Handler) ConfigV8(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_config", "message": err.Error()})
 		return
 	}
+	if err = config.ValidateAPIKeyNamesUpdate(root, before); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_config", "message": err.Error()})
+		return
+	}
+	// Names of keys this write removed would otherwise linger forever.
+	config.PruneAPIKeyNamesForChangedKeys(root, before)
 	if !yamlRequest && c.Request.Method != http.MethodDelete {
 		preserveV8TURNSecrets(root, before)
 	}

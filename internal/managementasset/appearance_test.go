@@ -18,6 +18,7 @@ func TestWithAppearance(t *testing.T) {
 			body := string(got)
 			bootstrap := strings.Index(body, `<script id="cpa-appearance">`)
 			usage := strings.Index(body, `<script id="cpa-usage">`)
+			keyNames := strings.Index(body, `<script id="cpa-api-key-names">`)
 			application := strings.Index(body, `<script type="module">`)
 			style := strings.Index(body, `<style id="cpa-appearance-style">`)
 			usageStyleAt := strings.Index(body, `<style id="cpa-usage-style">`)
@@ -27,6 +28,9 @@ func TestWithAppearance(t *testing.T) {
 			}
 			if usage <= bootstrap || usage >= application {
 				t.Fatal("usage request hook must run after the theme bootstrap and before the application")
+			}
+			if keyNames <= usage || keyNames >= application {
+				t.Fatal("API key name storage hook must run after the usage hook and before the application")
 			}
 			if usageStyleAt <= style {
 				t.Fatal("usage styles must follow the appearance styles")
@@ -40,7 +44,7 @@ func TestWithAppearance(t *testing.T) {
 			if !bytes.Equal(got, WithAppearance(got)) {
 				t.Fatal("appearance was applied more than once")
 			}
-			for _, id := range []string{`id="cpa-appearance"`, `id="cpa-usage"`, `id="cpa-appearance-style"`, `id="cpa-usage-style"`} {
+			for _, id := range []string{`id="cpa-appearance"`, `id="cpa-usage"`, `id="cpa-api-key-names"`, `id="cpa-appearance-style"`, `id="cpa-usage-style"`} {
 				if count := strings.Count(body, id); count != 1 {
 					t.Fatalf("%s injected %d times", id, count)
 				}
@@ -85,10 +89,11 @@ func TestWithAppearanceLeavesUnknownPanelsUntouched(t *testing.T) {
 // sequence that ends the element or enters the script's escaped states.
 func TestInlineAssetsCannotCloseTheirElement(t *testing.T) {
 	for name, asset := range map[string][]byte{
-		"appearance.js":  appearanceScript,
-		"usage.js":       usageScript,
-		"appearance.css": appearanceStyle,
-		"usage.css":      usageStyle,
+		"appearance.js":    appearanceScript,
+		"usage.js":         usageScript,
+		"api-key-names.js": apiKeyNamesScript,
+		"appearance.css":   appearanceStyle,
+		"usage.css":        usageStyle,
 	} {
 		lower := bytes.ToLower(asset)
 		for _, marker := range []string{"</script", "</style", "<script", "<!--"} {
@@ -96,5 +101,26 @@ func TestInlineAssetsCannotCloseTheirElement(t *testing.T) {
 				t.Errorf("%s contains %q", name, marker)
 			}
 		}
+	}
+}
+
+func TestWithAppearanceRewritesBrowserOnlyNameHints(t *testing.T) {
+	var labels strings.Builder
+	for _, hint := range apiKeyNameHints {
+		labels.WriteString(`{"name_hint":"` + hint[0] + `"},`)
+	}
+	original := []byte(`<html><head><script type="module">const key = "cli-proxy-theme"; const i18n = [` + labels.String() + `{"name_hint":"Custom"}];</script></head><body></body></html>`)
+	before := bytes.Clone(original)
+	body := string(WithAppearance(original))
+	if !bytes.Equal(original, before) {
+		t.Fatal("WithAppearance modified the downloaded asset")
+	}
+	for _, hint := range apiKeyNameHints {
+		if strings.Contains(body, hint[0]) || !strings.Contains(body, `"name_hint":"`+hint[1]+`"`) {
+			t.Fatalf("hint not rewritten: %q", hint[0])
+		}
+	}
+	if !strings.Contains(body, `"name_hint":"Custom"`) {
+		t.Fatal("unknown hint text must stay as released")
 	}
 }

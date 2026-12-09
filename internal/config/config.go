@@ -25,6 +25,11 @@ type Config struct {
 	// Port is the network port on which the API server will listen.
 	Port int `yaml:"port" json:"-"`
 
+	// APIKeyNames maps the lowercase hex SHA-256 of a client API key
+	// (access.api-keys) to a display name for management clients. It is
+	// metadata only and never affects authentication.
+	APIKeyNames map[string]string `yaml:"api-key-names,omitempty" json:"api-key-names,omitempty"`
+
 	// ServerID is the stable deployment UUID from server.server-id, or a
 	// process-local identity when the file cannot be written. It is not public JSON.
 	ServerID string `yaml:"-" json:"-"`

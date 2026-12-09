@@ -1,6 +1,7 @@
 package management
 
 import (
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -215,5 +216,67 @@ func TestAccessRequestWaitWakesOnDecision(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("long poll did not wake up after approval")
+	}
+}
+
+func TestAccessRequestApproveAndRevokeNamesKey(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	primaryHash := config.HashAPIKey("tg-primary")
+	raw := "config-version: 8\naccess:\n  api-keys: [tg-primary]\n  # Panel names.\n  api-key-names:\n    " + primaryHash + ": Desktop\n"
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{cfg: cfg, configFilePath: path}
+	r := gin.New()
+	r.Use(func(c *gin.Context) { c.Set(ConfigV8ContextKey, true) })
+	r.POST("/access/requests", h.CreateAccessRequest)
+	r.GET("/m/access/requests", h.ListAccessRequests)
+	r.POST("/m/access/requests/:id/approve", h.ApproveAccessRequest)
+	r.DELETE("/m/access/grants/:id", h.RevokeAccessGrant)
+
+	doAccess(t, r, http.MethodGet, "/m/access/requests", "", "")
+	code, created := doAccess(t, r, http.MethodPost, "/access/requests", `{"name":"My Web App","key":"`+testAccessKey+`"}`, "https://app.example")
+	if code != http.StatusAccepted {
+		t.Fatalf("create status = %d, body = %v", code, created)
+	}
+	code, grant := doAccess(t, r, http.MethodPost, "/m/access/requests/"+created["id"].(string)+"/approve", "", "")
+	if code != http.StatusOK {
+		t.Fatalf("approve status = %d, body = %v", code, grant)
+	}
+	keyHash := config.HashAPIKey(testAccessKey)
+	loaded, err := config.LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantNames := map[string]string{primaryHash: "Desktop", keyHash: "My Web App"}
+	if !maps.Equal(loaded.APIKeyNames, wantNames) || !maps.Equal(h.cfg.APIKeyNames, wantNames) {
+		t.Fatalf("names after approve: file=%v runtime=%v", loaded.APIKeyNames, h.cfg.APIKeyNames)
+	}
+	if !slices.Equal(loaded.APIKeys, []string{"tg-primary", testAccessKey}) {
+		t.Fatalf("api keys after approve = %v", loaded.APIKeys)
+	}
+	saved, _ := os.ReadFile(path)
+	if !strings.Contains(string(saved), "# Panel names.") || strings.Contains(string(saved), "\napi-key-names:") {
+		t.Fatalf("approve save lost the comment or the v8 layout:\n%s", saved)
+	}
+
+	if code, _ := doAccess(t, r, http.MethodDelete, "/m/access/grants/"+grant["id"].(string), "", ""); code != http.StatusOK {
+		t.Fatalf("revoke status = %d", code)
+	}
+	loaded, err = config.LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantNames = map[string]string{primaryHash: "Desktop"}
+	if !maps.Equal(loaded.APIKeyNames, wantNames) || !maps.Equal(h.cfg.APIKeyNames, wantNames) {
+		t.Fatalf("names after revoke: file=%v runtime=%v", loaded.APIKeyNames, h.cfg.APIKeyNames)
+	}
+	if !slices.Equal(loaded.APIKeys, []string{"tg-primary"}) {
+		t.Fatalf("api keys after revoke = %v", loaded.APIKeys)
 	}
 }

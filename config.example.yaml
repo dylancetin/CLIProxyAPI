@@ -160,6 +160,11 @@ access:
     - "your-api-key-1"
     - "your-api-key-2"
     - "your-api-key-3"
+  # Optional display names for the keys above, shown by management clients.
+  # Keys are the lowercase hex SHA-256 of the API key (the usage api_key_hash),
+  # e.g. `printf %s 'your-api-key-1' | sha256sum`. Names are metadata only.
+  # api-key-names:
+  #   "<sha256-of-your-api-key-1>": "Laptop"
 
 # Optional credential concurrency and observation contracts.
 
