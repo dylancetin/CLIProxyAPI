@@ -97,12 +97,14 @@ func TestParseClaudeRateLimitResetForError_Issue6720(t *testing.T) {
 		{name: "wrong error type", body: []byte(
 			`{"type":"error","error":{"type":"api_error","message":"This request would exceed the requests per minute rate limit. Please try again later."}}`,
 		), wantMin: 4*time.Hour + time.Second, wantMax: 4*time.Hour + 30*time.Second},
-		{name: "overage-only rejection keeps no credential cooldown", body: claudePerMinuteBodyRequests, mutate: func(h http.Header) {
+		// The caller scopes an overage-only rejection to the model, so its own
+		// Retry-After applies and the unclassified unified reset is ignored.
+		{name: "overage-only rejection uses its Retry-After, not the unified reset", body: claudePerMinuteBodyRequests, mutate: func(h http.Header) {
 			h.Set("Anthropic-Ratelimit-Unified-Status", "rejected")
 			h.Set("Anthropic-Ratelimit-Unified-5h-Status", "allowed")
 			h.Set("Anthropic-Ratelimit-Unified-7d-Status", "allowed")
 			h.Set("Anthropic-Ratelimit-Unified-Overage-Status", "rejected")
-		}, wantNil: true},
+		}, wantMin: 31 * time.Second, wantMax: 60 * time.Second},
 	}
 
 	for _, tt := range tests {

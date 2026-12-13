@@ -135,6 +135,8 @@ func (h *BaseAPIHandler) WriteErrorResponse(c *gin.Context, msg *interfaces.Erro
 		WriteErrorAddonHeaders(c.Writer.Header(), msg.Addon, msg.Error, PassthroughHeadersEnabled(h.CurrentConfig()))
 	}
 
+	ApplyClaudeQuotaRetryHint(c.Writer.Header(), status)
+
 	errText := http.StatusText(status)
 	if msg != nil && msg.Error != nil {
 		if v := strings.TrimSpace(msg.Error.Error()); v != "" {
@@ -211,6 +213,7 @@ func (h *BaseAPIHandler) writeDirectErrorResponse(c *gin.Context, status int, ms
 			c.Writer.Header().Add(key, value)
 		}
 	}
+	ApplyClaudeQuotaRetryHint(c.Writer.Header(), status)
 	body := bytes.Clone(msg.Body)
 	appendAPIResponse(c, body)
 	if !c.Writer.Written() && c.Writer.Header().Get("Content-Type") == "" {

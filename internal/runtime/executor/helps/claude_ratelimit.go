@@ -25,7 +25,8 @@ const (
 // ClaudeHeadersIndicateUnifiedRateLimitRejection reports whether response headers explicitly
 // declare an Anthropic shared 5h or 7d rate-limit rejection. An overage-only or Fable-only rejection
 // remains model-scoped when shared subscription windows are not rejected (status "allowed", "allowed_warning",
-// or unexhausted when omitted).
+// or unexhausted when omitted). ParseClaudeRateLimitReset still returns that rejection's own deadline; this
+// scope decision is what keeps the deadline on the rejected model instead of the whole credential.
 func ClaudeHeadersIndicateUnifiedRateLimitRejection(headers http.Header) bool {
 	if headers == nil {
 		return false
@@ -227,7 +228,9 @@ func singleHeaderValueCaseInsensitive(headers http.Header, target string) (strin
 // ParseClaudeRateLimitReset inspects Anthropic response headers for shared and Fable-specific
 // unified rate-limit and standard Retry-After reset information, returning the conservative cooldown
 // duration including a bounded non-negative random grace period.
-// If no valid future reset information is present, it returns nil.
+// An overage-only or Fable-only rejection yields its own Retry-After, or else its 7d_oi reset; the
+// caller must keep that deadline model-scoped. If no valid future reset information is present, it
+// returns nil.
 func ParseClaudeRateLimitReset(headers http.Header, now time.Time) *time.Duration {
 	return parseClaudeRateLimitResetWithFuzz(headers, now, defaultClaudeRateLimitFuzzMinSeconds, defaultClaudeRateLimitFuzzMaxSeconds)
 }
@@ -243,9 +246,16 @@ func parseClaudeRateLimitResetWithFuzz(headers http.Header, now time.Time, minFu
 	status7dOI := strings.ToLower(strings.TrimSpace(getHeaderCaseInsensitive(headers, "Anthropic-Ratelimit-Unified-7d_oi-Status")))
 	overageOnlyRejection := isOverageOrFableOnlyRejection(headers, unifiedStatus, status5h, status7d, status7dOI)
 
+	// An overage-only or Fable-only rejection is model-scoped: the caller keeps the
+	// credential selectable for other models (ClaudeHeadersIndicateUnifiedRateLimitRejection
+	// reports false). Its deadline therefore only cools the rejected model, so the
+	// authoritative reset is honored instead of retrying a multi-day limit upstream.
+	if overageOnlyRejection {
+		return finishClaudeRateLimitReset(claudeOverageOnlyDeadlines(headers, now, status7dOI), []string{"overage_only"}, now, minFuzzSec, maxFuzzSec)
+	}
+
 	var candidateDeadlines []time.Time
 	var rejectedWindows []string
-
 	if unifiedStatus == "rejected" {
 		rejectedWindows = append(rejectedWindows, "unified")
 	}
@@ -259,15 +269,11 @@ func parseClaudeRateLimitResetWithFuzz(headers http.Header, now time.Time, minFu
 		rejectedWindows = append(rejectedWindows, "7d_oi")
 	}
 
-	// 1. Retry-After header (skipped for an overage/Fable-only rejection, which does not describe the credential)
-	if !overageOnlyRejection {
-		if rawRetryAfter := getHeaderCaseInsensitive(headers, "Retry-After"); rawRetryAfter != "" {
-			if !containsString(rejectedWindows, "retry-after") {
-				rejectedWindows = append(rejectedWindows, "retry-after")
-			}
-			if t, ok := parseRetryAfterHeader(rawRetryAfter, now); ok && t.After(now) {
-				candidateDeadlines = append(candidateDeadlines, t)
-			}
+	// 1. Retry-After header
+	if rawRetryAfter := getHeaderCaseInsensitive(headers, "Retry-After"); rawRetryAfter != "" {
+		rejectedWindows = append(rejectedWindows, "retry-after")
+		if t, ok := parseRetryAfterHeader(rawRetryAfter, now); ok && t.After(now) {
+			candidateDeadlines = append(candidateDeadlines, t)
 		}
 	}
 
@@ -289,8 +295,8 @@ func parseClaudeRateLimitResetWithFuzz(headers http.Header, now time.Time, minFu
 		}
 	}
 
-	// 4. Fable-specific 7-day window reset (only when rejected and not an overage/Fable-only rejection)
-	if status7dOI == "rejected" && !overageOnlyRejection {
+	// 4. Fable-specific 7-day window reset (only when rejected)
+	if status7dOI == "rejected" {
 		if raw := getHeaderCaseInsensitive(headers, "Anthropic-Ratelimit-Unified-7d_oi-Reset"); raw != "" {
 			if t, ok := parseUnixOrTimestamp(raw); ok && t.After(now) {
 				candidateDeadlines = append(candidateDeadlines, t)
@@ -299,8 +305,8 @@ func parseClaudeRateLimitResetWithFuzz(headers http.Header, now time.Time, minFu
 	}
 
 	// 5. Unified reset header:
-	unifiedRejected := !overageOnlyRejection && (unifiedStatus == "rejected" || status5h == "rejected" || status7d == "rejected" || status7dOI == "rejected" ||
-		(unifiedStatus == "" && !isClaudeWindowAllowed(status5h) && !isClaudeWindowAllowed(status7d)))
+	unifiedRejected := unifiedStatus == "rejected" || status5h == "rejected" || status7d == "rejected" || status7dOI == "rejected" ||
+		(unifiedStatus == "" && !isClaudeWindowAllowed(status5h) && !isClaudeWindowAllowed(status7d))
 
 	if unifiedRejected {
 		if raw := getHeaderCaseInsensitive(headers, "Anthropic-Ratelimit-Unified-Reset"); raw != "" {
@@ -318,6 +324,39 @@ func parseClaudeRateLimitResetWithFuzz(headers http.Header, now time.Time, minFu
 		}
 	}
 
+	return finishClaudeRateLimitReset(candidateDeadlines, rejectedWindows, now, minFuzzSec, maxFuzzSec)
+}
+
+// claudeOverageOnlyDeadlines returns the authoritative reset for an overage-only or
+// Fable-only rejection. A valid Retry-After wins; otherwise the rejected 7d_oi window
+// reset is used. The unified reset is not consulted because it describes the
+// credential's representative claim, and an overage reset that is only a
+// billing-period boundary is never a rate-limit recovery time.
+func claudeOverageOnlyDeadlines(headers http.Header, now time.Time, status7dOI string) []time.Time {
+	if rawRetryAfter := getHeaderCaseInsensitive(headers, "Retry-After"); rawRetryAfter != "" {
+		if t, ok := parseRetryAfterHeader(rawRetryAfter, now); ok {
+			if kept := filterClaudeRateLimitDeadlines([]time.Time{t}, now); len(kept) > 0 {
+				return kept
+			}
+		}
+	}
+	if status7dOI != "rejected" {
+		return nil
+	}
+	raw := getHeaderCaseInsensitive(headers, "Anthropic-Ratelimit-Unified-7d_oi-Reset")
+	if raw == "" || claudeUnifiedResetIsOverageBillingBoundary(headers, raw) {
+		return nil
+	}
+	if t, ok := parseUnixOrTimestamp(raw); ok {
+		return []time.Time{t}
+	}
+	return nil
+}
+
+// finishClaudeRateLimitReset picks the latest valid deadline and adds the bounded
+// fuzz. It returns nil, which selects generic exponential backoff, when no
+// deadline survives the window filter.
+func finishClaudeRateLimitReset(candidateDeadlines []time.Time, rejectedWindows []string, now time.Time, minFuzzSec, maxFuzzSec int) *time.Duration {
 	candidateDeadlines = filterClaudeRateLimitDeadlines(candidateDeadlines, now)
 	if len(candidateDeadlines) == 0 {
 		if len(rejectedWindows) > 0 {
@@ -335,16 +374,6 @@ func parseClaudeRateLimitResetWithFuzz(headers http.Header, now time.Time, minFu
 		if deadline.After(latestDeadline) {
 			latestDeadline = deadline
 		}
-	}
-
-	if latestDeadline.IsZero() || !latestDeadline.After(now) {
-		if len(rejectedWindows) > 0 {
-			log.WithFields(log.Fields{
-				"rejected_windows": strings.Join(rejectedWindows, ","),
-				"status":           "fallback_exponential_backoff",
-			}).Info("Anthropic rate limit window rejected; falling back to generic exponential backoff")
-		}
-		return nil
 	}
 
 	baseDuration := latestDeadline.Sub(now)

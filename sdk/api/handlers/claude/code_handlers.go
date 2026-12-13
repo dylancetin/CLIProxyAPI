@@ -630,6 +630,7 @@ func (h *ClaudeCodeAPIHandler) WriteErrorResponse(c *gin.Context, msg *interface
 				c.Writer.Header().Add(key, value)
 			}
 		}
+		handlers.ApplyClaudeQuotaRetryHint(c.Writer.Header(), status)
 		body := bytes.Clone(msg.Body)
 		if clienterror.IsClaudeThreadNotFound(status, errors.New(string(body))) {
 			if markedBody, errMarshal := json.Marshal(h.toClaudeError(&interfaces.ErrorMessage{
@@ -658,6 +659,7 @@ func (h *ClaudeCodeAPIHandler) WriteErrorResponse(c *gin.Context, msg *interface
 	if msg != nil {
 		handlers.WriteErrorAddonHeaders(c.Writer.Header(), msg.Addon, msg.Error, handlers.PassthroughHeadersEnabled(h.CurrentConfig()))
 	}
+	handlers.ApplyClaudeQuotaRetryHint(c.Writer.Header(), status)
 
 	body, err := json.Marshal(h.toClaudeErrorWithRetryAfter(msg, retryAfter))
 	if err != nil {

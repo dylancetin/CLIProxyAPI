@@ -113,7 +113,7 @@ func TestParseClaudeRateLimitReset_AllCases(t *testing.T) {
 		}
 	})
 
-	t.Run("fable-only rejection with 7d_oi reset and retry-after returns nil for exponential backoff", func(t *testing.T) {
+	t.Run("fable-only rejection with 7d_oi reset and retry-after prefers retry-after", func(t *testing.T) {
 		h := make(http.Header)
 		h.Set("Anthropic-Ratelimit-Unified-Status", "rejected")
 		h.Set("Anthropic-Ratelimit-Unified-5h-Status", "allowed")
@@ -124,27 +124,30 @@ func TestParseClaudeRateLimitReset_AllCases(t *testing.T) {
 		h.Set("Retry-After", "60")
 
 		got := parseClaudeRateLimitResetWithFuzz(h, now, 0, 0)
-		if got != nil {
-			t.Fatalf("expected nil RetryAfter for fable-only rejection with retry-after, got %v", *got)
+		if got == nil || *got != 60*time.Second {
+			t.Fatalf("expected 60s model-scoped cooldown from Retry-After, got %v", got)
 		}
 	})
 
-	t.Run("fable-only rejection with 7d_oi reset only returns nil for exponential backoff", func(t *testing.T) {
+	t.Run("fable-only rejection with 7d_oi reset only uses the 7d_oi reset", func(t *testing.T) {
 		h := make(http.Header)
 		h.Set("Anthropic-Ratelimit-Unified-Status", "rejected")
 		h.Set("Anthropic-Ratelimit-Unified-5h-Status", "allowed")
 		h.Set("Anthropic-Ratelimit-Unified-7d-Status", "allowed")
 		h.Set("Anthropic-Ratelimit-Unified-7d_oi-Status", "rejected")
-		h.Set("Anthropic-Ratelimit-Unified-7d_oi-Reset", strconv.FormatInt(now.Add(7*24*time.Hour).Unix(), 10))
-		h.Set("Anthropic-Ratelimit-Unified-Reset", strconv.FormatInt(now.Add(7*24*time.Hour).Unix(), 10))
+		h.Set("Anthropic-Ratelimit-Unified-7d_oi-Reset", strconv.FormatInt(now.Add(3*24*time.Hour).Unix(), 10))
+		h.Set("Anthropic-Ratelimit-Unified-Reset", strconv.FormatInt(now.Add(5*24*time.Hour).Unix(), 10))
 
-		got := ParseClaudeRateLimitReset(h, now)
-		if got != nil {
-			t.Fatalf("expected nil for fable-only rejection without retry-after, got %v", *got)
+		got := parseClaudeRateLimitResetWithFuzz(h, now, 0, 0)
+		if got == nil {
+			t.Fatal("expected a model-scoped cooldown until the 7d_oi reset")
+		}
+		if *got < 3*24*time.Hour-time.Second || *got > 3*24*time.Hour+time.Second {
+			t.Fatalf("expected ~3d from the 7d_oi reset (not the unified reset), got %v", *got)
 		}
 	})
 
-	t.Run("fable-only rejection with allowed_warning on shared window returns nil for exponential backoff", func(t *testing.T) {
+	t.Run("fable-only rejection with allowed_warning on shared window prefers retry-after", func(t *testing.T) {
 		h := make(http.Header)
 		h.Set("Anthropic-Ratelimit-Unified-Status", "rejected")
 		h.Set("Anthropic-Ratelimit-Unified-5h-Status", "allowed")
@@ -155,8 +158,8 @@ func TestParseClaudeRateLimitReset_AllCases(t *testing.T) {
 		h.Set("Retry-After", "60")
 
 		got := parseClaudeRateLimitResetWithFuzz(h, now, 0, 0)
-		if got != nil {
-			t.Fatalf("expected nil RetryAfter for fable-only rejection with allowed_warning, got %v", *got)
+		if got == nil || *got != 60*time.Second {
+			t.Fatalf("expected 60s model-scoped cooldown from Retry-After, got %v", got)
 		}
 	})
 
@@ -502,9 +505,11 @@ func TestOverageClaimWithHealthyUtilizationStaysModelScoped_Issue6465(t *testing
 	if ClaudeHeadersIndicateUnifiedRateLimitRejection(headers) {
 		t.Fatal("overage claim with healthy omitted-window utilization was treated as credential-scoped")
 	}
+	// The rejection is model-scoped, so its Retry-After cools only that model.
+	// The monthly billing reset must never become the deadline.
 	got := parseClaudeRateLimitResetWithFuzz(headers, now, 0, 0)
-	if got != nil {
-		t.Fatalf("cooldown = %v, want nil; healthy utilization must not adopt the billing reset or Retry-After", *got)
+	if got == nil || *got != 3*time.Hour {
+		t.Fatalf("cooldown = %v, want 3h from Retry-After; the billing reset must not be adopted", got)
 	}
 }
 
@@ -580,8 +585,129 @@ func TestFableOnlyRejectionWithout5hHeadersStaysModelScoped_Issue7197(t *testing
 	if ClaudeHeadersIndicateUnifiedRateLimitRejection(headers) {
 		t.Fatal("Fable-only rejection with 7d allowed and omitted 5h headers was treated as credential-scoped (Issue #7197)")
 	}
+	// The caller keeps the rejection model-scoped, so the authoritative
+	// multi-day Retry-After cools only the Fable model.
 	got := parseClaudeRateLimitResetWithFuzz(headers, now, 0, 0)
-	if got != nil {
-		t.Fatalf("cooldown = %v, want nil; Fable-only rejection must not adopt multi-day Retry-After or 7d_oi reset", *got)
+	if got == nil || *got != 546534*time.Second {
+		t.Fatalf("cooldown = %v, want 546534s from Retry-After", got)
+	}
+}
+
+// claudeFableWeeklyRejectionHeaders are the exact headers Anthropic returned on
+// 2026-12-13T16:48:21Z when a credential reached its Fable-specific weekly bucket.
+func claudeFableWeeklyRejectionHeaders() http.Header {
+	return http.Header{
+		"Anthropic-Ratelimit-Unified-5h-Reset":                  []string{"1797196200"},
+		"Anthropic-Ratelimit-Unified-5h-Status":                 []string{"allowed"},
+		"Anthropic-Ratelimit-Unified-5h-Utilization":            []string{"0.81"},
+		"Anthropic-Ratelimit-Unified-7d-Reset":                  []string{"1797487200"},
+		"Anthropic-Ratelimit-Unified-7d-Status":                 []string{"allowed_warning"},
+		"Anthropic-Ratelimit-Unified-7d-Surpassed-Threshold":    []string{"0.75"},
+		"Anthropic-Ratelimit-Unified-7d-Utilization":            []string{"0.79"},
+		"Anthropic-Ratelimit-Unified-7d_oi-Reset":               []string{"1797487200"},
+		"Anthropic-Ratelimit-Unified-7d_oi-Status":              []string{"rejected"},
+		"Anthropic-Ratelimit-Unified-7d_oi-Surpassed-Threshold": []string{"1.0"},
+		"Anthropic-Ratelimit-Unified-7d_oi-Utilization":         []string{"1.0"},
+		"Anthropic-Ratelimit-Unified-Fallback":                  []string{"available"},
+		"Anthropic-Ratelimit-Unified-Fallback-Percentage":       []string{"0.5"},
+		"Anthropic-Ratelimit-Unified-Overage-Disabled-Reason":   []string{"org_level_disabled"},
+		"Anthropic-Ratelimit-Unified-Overage-Status":            []string{"rejected"},
+		"Anthropic-Ratelimit-Unified-Representative-Claim":      []string{"seven_day_overage_included"},
+		"Anthropic-Ratelimit-Unified-Reset":                     []string{"1797487200"},
+		"Anthropic-Ratelimit-Unified-Status":                    []string{"rejected"},
+		"Anthropic-Ratelimit-Unified-Usage-Scopes":              []string{`{"claimed":{"usage_scope":"264d05e766ec","utilization":1.0,"resets_at":1797487200,"at_limit":true},"others":{}}`},
+		"Retry-After":    []string{"306698"},
+		"X-Should-Retry": []string{"true"},
+	}
+}
+
+func TestFableWeeklyRejectionCoolsModelUntilReset_Production20261213(t *testing.T) {
+	now := time.Date(2026, 12, 13, 16, 48, 21, 0, time.UTC)
+	reset := time.Unix(1797487200, 0)
+	body := []byte(`{"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your account's rate limit. Please try again later."}}`)
+
+	headers := claudeFableWeeklyRejectionHeaders()
+	if ClaudeHeadersIndicateUnifiedRateLimitRejection(headers) {
+		t.Fatal("Fable-only weekly rejection was treated as a credential-wide rejection")
+	}
+
+	got := parseClaudeRateLimitResetWithFuzz(headers, now, 0, 0)
+	if got == nil {
+		t.Fatal("expected a model-scoped cooldown until the 7d_oi reset, got nil (exponential backoff)")
+	}
+	if want := 306698 * time.Second; *got != want {
+		t.Fatalf("cooldown = %v, want %v from Retry-After", *got, want)
+	}
+	if diff := now.Add(*got).Sub(reset); diff < -time.Second || diff > time.Second {
+		t.Fatalf("cooldown ends %v away from the 7d_oi reset", diff)
+	}
+
+	gotForError := ParseClaudeRateLimitResetForError(headers, body, now)
+	if gotForError == nil || *gotForError < 306698*time.Second || *gotForError > 306698*time.Second+30*time.Second {
+		t.Fatalf("ParseClaudeRateLimitResetForError = %v, want ~306698s plus bounded fuzz", gotForError)
+	}
+}
+
+func TestFableOnlyRejectionFallsBackToSevenDayOIReset(t *testing.T) {
+	now := time.Date(2026, 12, 13, 16, 48, 21, 0, time.UTC)
+	reset := time.Unix(1797487200, 0)
+
+	for _, retryAfter := range []string{"", "garbage", "0", "2034192"} {
+		t.Run("retry-after="+retryAfter, func(t *testing.T) {
+			headers := claudeFableWeeklyRejectionHeaders()
+			headers.Del("Retry-After")
+			if retryAfter != "" {
+				headers.Set("Retry-After", retryAfter)
+			}
+
+			got := parseClaudeRateLimitResetWithFuzz(headers, now, 0, 0)
+			if got == nil {
+				t.Fatal("expected the 7d_oi reset when Retry-After is missing or invalid")
+			}
+			if !now.Add(*got).Equal(reset) {
+				t.Fatalf("cooldown ends at %v, want the 7d_oi reset %v", now.Add(*got), reset)
+			}
+		})
+	}
+}
+
+func TestFableOnlyRejectionIgnoresSevenDayOIResetBeyondWindow(t *testing.T) {
+	now := time.Date(2026, 12, 13, 16, 48, 21, 0, time.UTC)
+	headers := claudeFableWeeklyRejectionHeaders()
+	headers.Del("Retry-After")
+	headers.Set("Anthropic-Ratelimit-Unified-7d_oi-Reset", strconv.FormatInt(now.Add(30*24*time.Hour).Unix(), 10))
+
+	if got := parseClaudeRateLimitResetWithFuzz(headers, now, 0, 0); got != nil {
+		t.Fatalf("cooldown = %v, want nil; a reset beyond the 7-day window is not a rate-limit deadline", *got)
+	}
+}
+
+func TestFableOnlyRejectionIgnoresSevenDayOIResetAtBillingBoundary(t *testing.T) {
+	now := time.Date(2026, 12, 13, 16, 48, 21, 0, time.UTC)
+	headers := claudeFableWeeklyRejectionHeaders()
+	headers.Del("Retry-After")
+	headers.Set("Anthropic-Ratelimit-Unified-Overage-Reset", "1797487200")
+
+	if got := parseClaudeRateLimitResetWithFuzz(headers, now, 0, 0); got != nil {
+		t.Fatalf("cooldown = %v, want nil; a reset equal to the overage billing boundary is not a rate-limit deadline", *got)
+	}
+}
+
+func TestOverageOnlyRejectionWithoutWindowOrRetryAfterKeepsBackoff(t *testing.T) {
+	now := time.Date(2026, 12, 13, 16, 48, 21, 0, time.UTC)
+	headers := http.Header{
+		"Anthropic-Ratelimit-Unified-Status":                  []string{"rejected"},
+		"Anthropic-Ratelimit-Unified-5h-Status":               []string{"allowed"},
+		"Anthropic-Ratelimit-Unified-7d-Status":               []string{"allowed"},
+		"Anthropic-Ratelimit-Unified-Overage-Status":          []string{"rejected"},
+		"Anthropic-Ratelimit-Unified-Overage-Disabled-Reason": []string{"org_level_disabled"},
+		"Anthropic-Ratelimit-Unified-Reset":                   []string{strconv.FormatInt(now.Add(48*time.Hour).Unix(), 10)},
+	}
+
+	if ClaudeHeadersIndicateUnifiedRateLimitRejection(headers) {
+		t.Fatal("overage-only rejection was treated as credential-wide")
+	}
+	if got := parseClaudeRateLimitResetWithFuzz(headers, now, 0, 0); got != nil {
+		t.Fatalf("cooldown = %v, want nil; only Retry-After or a rejected 7d_oi reset may set an overage-only deadline", *got)
 	}
 }
