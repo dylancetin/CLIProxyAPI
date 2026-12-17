@@ -16,6 +16,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/clienterror"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/proxyutil"
 	log "github.com/sirupsen/logrus"
@@ -256,7 +257,7 @@ func tokenValueForAuth(auth *coreauth.Auth) string {
 	if auth == nil {
 		return ""
 	}
-	if v := tokenValueFromMetadata(auth.Metadata); v != "" {
+	if v := util.AccessTokenFromMetadata(auth.Metadata); v != "" {
 		return v
 	}
 	if auth.Attributes != nil {
@@ -540,7 +541,7 @@ func (h *Handler) refreshAntigravityOAuthAccessToken(ctx context.Context, auth *
 		return "", fmt.Errorf("antigravity oauth metadata missing")
 	}
 
-	current := strings.TrimSpace(tokenValueFromMetadata(metadata))
+	current := strings.TrimSpace(util.AccessTokenFromMetadata(metadata))
 	if current != "" && !antigravityTokenNeedsRefresh(metadata) {
 		return current, nil
 	}
@@ -761,56 +762,6 @@ func stringValue(metadata map[string]any, key string) string {
 		return ""
 	}
 	if v, ok := metadata[key].(string); ok {
-		return strings.TrimSpace(v)
-	}
-	return ""
-}
-
-func tokenValueFromMetadata(metadata map[string]any) string {
-	if len(metadata) == 0 {
-		return ""
-	}
-	if v, ok := metadata["accessToken"].(string); ok && strings.TrimSpace(v) != "" {
-		return strings.TrimSpace(v)
-	}
-	if v, ok := metadata["access_token"].(string); ok && strings.TrimSpace(v) != "" {
-		return strings.TrimSpace(v)
-	}
-	if tokenRaw, ok := metadata["token"]; ok && tokenRaw != nil {
-		switch typed := tokenRaw.(type) {
-		case string:
-			if v := strings.TrimSpace(typed); v != "" {
-				return v
-			}
-		case map[string]any:
-			if v, ok := typed["access_token"].(string); ok && strings.TrimSpace(v) != "" {
-				return strings.TrimSpace(v)
-			}
-			if v, ok := typed["accessToken"].(string); ok && strings.TrimSpace(v) != "" {
-				return strings.TrimSpace(v)
-			}
-		case map[string]string:
-			if v := strings.TrimSpace(typed["access_token"]); v != "" {
-				return v
-			}
-			if v := strings.TrimSpace(typed["accessToken"]); v != "" {
-				return v
-			}
-		}
-	}
-	if v, ok := metadata["token"].(string); ok && strings.TrimSpace(v) != "" {
-		return strings.TrimSpace(v)
-	}
-	if v, ok := metadata["id_token"].(string); ok && strings.TrimSpace(v) != "" {
-		return strings.TrimSpace(v)
-	}
-	if v, ok := metadata["api_key"].(string); ok && strings.TrimSpace(v) != "" {
-		return strings.TrimSpace(v)
-	}
-	if v, ok := metadata["session_token"].(string); ok && strings.TrimSpace(v) != "" {
-		return strings.TrimSpace(v)
-	}
-	if v, ok := metadata["cookie"].(string); ok && strings.TrimSpace(v) != "" {
 		return strings.TrimSpace(v)
 	}
 	return ""

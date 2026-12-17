@@ -23,6 +23,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/api/middleware"
 	codexlive "github.com/router-for-me/CLIProxyAPI/v8/internal/client/codex/live"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/client/musecode"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/clientquota"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/githubauth"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/logging"
@@ -95,6 +96,9 @@ type Server struct {
 
 	// webTools serves /v1/tools (web search and page fetch for approved apps).
 	webTools *webtools.Service
+
+	// clientQuota serves /v1/quota (quota windows for client-key HTTP quota sources).
+	clientQuota *clientquota.Service
 
 	// usageTracker owns the optional SQLite usage store and its plugin registration.
 	usageTracker usageTrackerRuntime
@@ -280,6 +284,12 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 		}
 		return config.DefaultWebToolsConfig()
 	}, s.mgmt.KeyScopes)
+	s.clientQuota = clientquota.NewService(s.getConfig, func() []*auth.Auth {
+		if authManager == nil {
+			return nil
+		}
+		return authManager.List()
+	})
 
 	// Home heartbeat gate: when home is enabled, block all endpoints with 503 until the
 	// subscribe-config heartbeat connection is healthy.

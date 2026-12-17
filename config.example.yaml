@@ -165,6 +165,12 @@ access:
   # e.g. `printf %s 'your-api-key-1' | sha256sum`. Names are metadata only.
   # api-key-names:
   #   "<sha256-of-your-api-key-1>": "Laptop"
+  # Read-only GET /v1/quota for HTTP quota sources (e.g. T3 Code). Any client API
+  # key above can read the 5-hour/weekly usage windows of the Claude and Codex
+  # OAuth credentials. Emails, account IDs and tokens are never returned.
+  # Responses are cached for 60 seconds. Disabled (404) by default.
+  quota-endpoint:
+    enabled: false
 
 # Optional credential concurrency and observation contracts.
 

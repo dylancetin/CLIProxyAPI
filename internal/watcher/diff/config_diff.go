@@ -283,6 +283,9 @@ func BuildConfigChangeDetails(oldCfg, newCfg *config.Config) []string {
 	if !reflect.DeepEqual(oldCfg.APIKeyNames, newCfg.APIKeyNames) {
 		changes = append(changes, fmt.Sprintf("api-key-names: updated (%d -> %d entries)", len(oldCfg.APIKeyNames), len(newCfg.APIKeyNames)))
 	}
+	if oldCfg.QuotaEndpoint.Enabled != newCfg.QuotaEndpoint.Enabled {
+		changes = append(changes, fmt.Sprintf("quota-endpoint.enabled: %t -> %t", oldCfg.QuotaEndpoint.Enabled, newCfg.QuotaEndpoint.Enabled))
+	}
 	if len(oldCfg.GeminiKey) != len(newCfg.GeminiKey) {
 		changes = append(changes, fmt.Sprintf("gemini-api-key count: %d -> %d", len(oldCfg.GeminiKey), len(newCfg.GeminiKey)))
 	} else {

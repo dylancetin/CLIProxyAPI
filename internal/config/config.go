@@ -81,6 +81,10 @@ type Config struct {
 	// WebTools configures the /v1/tools web search and page fetch endpoints.
 	WebTools WebToolsConfig `yaml:"web-tools" json:"web-tools"`
 
+	// QuotaEndpoint controls the client-key authenticated GET /v1/quota endpoint
+	// (v8 path access.quota-endpoint).
+	QuotaEndpoint QuotaEndpointConfig `yaml:"quota-endpoint" json:"quota-endpoint"`
+
 	// Discovery configures local network mDNS / DNS-SD service advertising.
 	Discovery DiscoveryConfig `yaml:"discovery" json:"discovery"`
 
