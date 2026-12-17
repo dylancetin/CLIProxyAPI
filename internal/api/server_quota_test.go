@@ -49,3 +49,18 @@ func TestQuotaRouteRequiresClientKeyAndFlag(t *testing.T) {
 		t.Fatalf("enabled = %d %s", code, body)
 	}
 }
+
+func TestQuotaRouteRejectsWhenNoClientKeysConfigured(t *testing.T) {
+	cfg := &proxyconfig.Config{}
+	cfg.QuotaEndpoint.Enabled = true
+	server := newTestServerWithConfig(t, cfg)
+	// With no access providers the auth middleware lets every request through.
+	server.accessManager.SetProviders(nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/quota", nil)
+	rec := httptest.NewRecorder()
+	server.engine.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("no providers = %d %s, want 401", rec.Code, rec.Body.String())
+	}
+}

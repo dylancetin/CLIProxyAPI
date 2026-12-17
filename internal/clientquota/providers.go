@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
@@ -21,6 +22,15 @@ import (
 
 var errNoAccessToken = errors.New("credential has no access token")
 
+const (
+	// maxWindowsPerAccount caps the windows reported for one account so an
+	// unexpectedly long upstream limits list cannot bloat the response.
+	maxWindowsPerAccount = 8
+
+	// maxScopedNameRunes caps the model display name used in scoped labels.
+	maxScopedNameRunes = 64
+)
+
 // getUsage performs one upstream usage GET and returns the body of a 2xx response.
 func getUsage(ctx context.Context, cfg *config.Config, auth *coreauth.Auth, url string, headers map[string]string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -30,7 +40,7 @@ func getUsage(ctx context.Context, cfg *config.Config, auth *coreauth.Auth, url 
 	for key, value := range headers {
 		req.Header.Set(key, value)
 	}
-	resp, err := httpClient(cfg, auth).Do(req)
+	resp, err := httpClient(ctx, cfg, auth).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("usage request: %w", err)
 	}
@@ -95,16 +105,24 @@ func parseClaudeUsage(body []byte) []Window {
 	addFixed("seven_day", "weekly", "Weekly")
 
 	seen := map[string]struct{}{}
-	for _, limit := range root.Get("limits").Array() {
+	for i, limit := range root.Get("limits").Array() {
+		if len(windows) >= maxWindowsPerAccount {
+			break
+		}
 		if !strings.EqualFold(strings.TrimSpace(limit.Get("kind").String()), "weekly_scoped") {
 			continue
 		}
-		name := strings.TrimSpace(limit.Get("scope.model.display_name").String())
+		name := truncateRunes(limit.Get("scope.model.display_name").String(), maxScopedNameRunes)
 		used := limit.Get("percent")
 		if name == "" || used.Type != ojson.Number {
 			continue
 		}
+		// Names with no ID-safe characters get a positional ID; the "#" keeps
+		// it apart from every slug-based ID.
 		id := "weekly_scoped:" + slug(name)
+		if id == "weekly_scoped:" {
+			id = "weekly_scoped#" + strconv.Itoa(i)
+		}
 		if _, dup := seen[id]; dup {
 			continue
 		}
@@ -219,6 +237,16 @@ func parseISOTime(value string) time.Time {
 		return time.Time{}
 	}
 	return t
+}
+
+// truncateRunes trims value and cuts it to at most limit runes, never splitting
+// a multi-byte character. Invalid UTF-8 is dropped.
+func truncateRunes(value string, limit int) string {
+	value = strings.TrimSpace(strings.ToValidUTF8(value, ""))
+	if utf8.RuneCountInString(value) <= limit {
+		return value
+	}
+	return strings.TrimSpace(string([]rune(value)[:limit]))
 }
 
 // slug lowercases a display name into an ID fragment.

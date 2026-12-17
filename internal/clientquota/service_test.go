@@ -1,13 +1,16 @@
 package clientquota
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/MoeForge/moego/json"
 	"github.com/gin-gonic/gin"
@@ -24,6 +27,10 @@ type upstreamStub struct {
 	hits     atomic.Int64
 	block    chan struct{}
 	entered  chan struct{}
+	// tokenBlocks holds requests for a token until the channel closes or the
+	// request is cancelled; tokenEntered reports such held tokens.
+	tokenBlocks  map[string]chan struct{}
+	tokenEntered chan string
 }
 
 func newUpstreamStub(t *testing.T) (*upstreamStub, *httptest.Server) {
@@ -41,6 +48,17 @@ func newUpstreamStub(t *testing.T) (*upstreamStub, *httptest.Server) {
 			<-stub.block
 		}
 		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		stub.mu.Lock()
+		hold := stub.tokenBlocks[token]
+		stub.mu.Unlock()
+		if hold != nil {
+			stub.tokenEntered <- token
+			select {
+			case <-hold:
+			case <-r.Context().Done():
+				return
+			}
+		}
 		stub.mu.Lock()
 		stub.headers[token] = r.Header.Clone()
 		body, status := stub.bodies[token], stub.statuses[token]
@@ -61,6 +79,20 @@ func (u *upstreamStub) set(token string, status int, body string) {
 	defer u.mu.Unlock()
 	u.statuses[token] = status
 	u.bodies[token] = body
+}
+
+// holdToken makes requests for token block until the test ends or they are cancelled.
+func (u *upstreamStub) holdToken(t *testing.T, token string) {
+	t.Helper()
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.tokenBlocks == nil {
+		u.tokenBlocks = map[string]chan struct{}{}
+		u.tokenEntered = make(chan string, 16)
+	}
+	hold := make(chan struct{})
+	u.tokenBlocks[token] = hold
+	t.Cleanup(func() { close(hold) })
 }
 
 func (u *upstreamStub) header(token string) http.Header {
@@ -104,7 +136,8 @@ func newTestService(t *testing.T, upstream *httptest.Server, enabled bool, auths
 		svc.codexUsageURL = upstream.URL + "/backend-api/wham/usage"
 	}
 	engine := gin.New()
-	engine.GET("/v1/quota", svc.Handle)
+	// Stands in for the client API-key middleware.
+	engine.GET("/v1/quota", func(c *gin.Context) { c.Set("userApiKey", "client-key") }, svc.Handle)
 	return svc, clock, engine
 }
 
@@ -423,5 +456,128 @@ func TestPlanSuffix(t *testing.T) {
 		if got := planSuffix(in); got != want {
 			t.Fatalf("planSuffix(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestUnauthenticatedRequestReturns401(t *testing.T) {
+	stub, upstream := newUpstreamStub(t)
+	svc, _, _ := newTestService(t, upstream, true, claudeAuth("claude-a.json", "tok-claude", "alice@example.com"))
+	// No access middleware principal, as when no client keys are configured.
+	engine := gin.New()
+	engine.GET("/v1/quota", svc.Handle)
+	if code, raw, _ := get(t, engine); code != http.StatusUnauthorized {
+		t.Fatalf("status = %d: %s", code, raw)
+	}
+	if stub.hits.Load() != 0 {
+		t.Fatalf("unauthenticated request called upstream")
+	}
+}
+
+func TestRefreshDeadlineFallsBackToLastGood(t *testing.T) {
+	stub, upstream := newUpstreamStub(t)
+	stub.set("tok-claude", http.StatusOK, claudeUsageBody)
+	stub.set("tok-codex", http.StatusOK, `{"plan_type":"pro","rate_limit":{"primary_window":{"used_percent":12,"limit_window_seconds":18000}}}`)
+	svc, clock, engine := newTestService(t, upstream, true,
+		claudeAuth("claude-a.json", "tok-claude", "alice@example.com"),
+		codexAuth("codex-b.json", "tok-codex", "bob@example.com", "acct-1"),
+	)
+	if code, raw, resp := get(t, engine); code != http.StatusOK || len(resp.Accounts) != 2 {
+		t.Fatalf("first refresh = %d %s", code, raw)
+	}
+
+	// The refresh deadline fires as soon as the Codex call is stuck upstream.
+	stub.holdToken(t, "tok-codex")
+	svc.refreshContext = func() (context.Context, context.CancelFunc) {
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() {
+			for token := range stub.tokenEntered {
+				if token == "tok-codex" {
+					cancel()
+					return
+				}
+			}
+		}()
+		return ctx, cancel
+	}
+	windowsOf := func(resp Response, instance string) []Window {
+		for _, a := range resp.Accounts {
+			if a.ProviderInstanceID == instance {
+				return a.Windows
+			}
+		}
+		t.Fatalf("no %s account in %+v", instance, resp)
+		return nil
+	}
+
+	clock.Advance(cacheTTL)
+	code, raw, resp := get(t, engine)
+	if code != http.StatusOK || len(resp.Accounts) != 2 {
+		t.Fatalf("deadline refresh = %d %s", code, raw)
+	}
+	if got := windowsOf(resp, "codex"); len(got) != 1 || got[0].UsedPercent != 12 {
+		t.Fatalf("unfinished account did not serve last good: %s", raw)
+	}
+	if got := windowsOf(resp, "claudeAgent"); len(got) != 2 {
+		t.Fatalf("claude windows = %s", raw)
+	}
+
+	// Without last good windows an unfinished account reports [].
+	clock.Advance(lastGoodTTL + time.Second)
+	code, raw, resp = get(t, engine)
+	if code != http.StatusOK {
+		t.Fatalf("expired refresh = %d %s", code, raw)
+	}
+	if got := windowsOf(resp, "codex"); got == nil || len(got) != 0 {
+		t.Fatalf("unfinished account without last good = %s", raw)
+	}
+}
+
+func TestCodexSIWCAuthsAreSkipped(t *testing.T) {
+	stub, upstream := newUpstreamStub(t)
+	siwcAttr := codexAuth("codex-siwc.json", "tok-siwc", "s@example.com", "acct-s")
+	siwcAttr.Attributes["use_siwc"] = "true"
+	siwcMeta := codexAuth("codex-siwc2.json", "tok-siwc2", "s2@example.com", "acct-s2")
+	siwcMeta.Metadata["use_siwc"] = true
+	_, _, engine := newTestService(t, upstream, true, siwcAttr, siwcMeta)
+
+	code, raw, resp := get(t, engine)
+	if code != http.StatusOK || len(resp.Accounts) != 0 {
+		t.Fatalf("response = %d %s", code, raw)
+	}
+	if stub.hits.Load() != 0 {
+		t.Fatalf("SIWC auth called upstream")
+	}
+}
+
+func TestClaudeScopedLimitsAreBounded(t *testing.T) {
+	long := strings.Repeat("é", 100)
+	var limits []string
+	limits = append(limits,
+		`{"kind":"weekly_scoped","percent":1,"scope":{"model":{"display_name":"`+long+`"}}}`,
+		`{"kind":"weekly_scoped","percent":2,"scope":{"model":{"display_name":"★★"}}}`,
+		`{"kind":"weekly_scoped","percent":3,"scope":{"model":{"display_name":"☆"}}}`,
+	)
+	for i := 0; i < 20; i++ {
+		limits = append(limits, `{"kind":"weekly_scoped","percent":4,"scope":{"model":{"display_name":"Model `+strconv.Itoa(i)+`"}}}`)
+	}
+	body := `{"five_hour":{"utilization":1},"seven_day":{"utilization":2},"limits":[` + strings.Join(limits, ",") + `]}`
+
+	windows := parseClaudeUsage([]byte(body))
+	if len(windows) != maxWindowsPerAccount {
+		t.Fatalf("windows = %d, want %d", len(windows), maxWindowsPerAccount)
+	}
+	label := windows[2].Label
+	if !utf8.ValidString(label) || label != "Weekly ("+strings.Repeat("é", maxScopedNameRunes)+")" {
+		t.Fatalf("long label = %q", label)
+	}
+	if windows[3].ID != "weekly_scoped#1" || windows[4].ID != "weekly_scoped#2" {
+		t.Fatalf("fallback ids = %q %q", windows[3].ID, windows[4].ID)
+	}
+	ids := map[string]bool{}
+	for _, w := range windows {
+		if ids[w.ID] {
+			t.Fatalf("duplicate id %q", w.ID)
+		}
+		ids[w.ID] = true
 	}
 }

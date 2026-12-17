@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"net/http"
 	"sort"
 	"strconv"
@@ -33,9 +34,14 @@ const (
 	// when a later refresh for that account fails.
 	lastGoodTTL = 10 * time.Minute
 
-	// fetchTimeout bounds one upstream usage call so the whole endpoint answers
-	// within T3's 10 s client limit. This is an intentional exception to the
-	// no-timeout rule in AGENTS.md.
+	// refreshTimeout bounds one whole refresh (queueing plus every upstream
+	// usage call) so the endpoint answers within T3's 10 s client limit.
+	// Accounts that do not finish in time fall back to their last good windows.
+	// This and fetchTimeout are intentional exceptions to the no-timeout rule
+	// in AGENTS.md.
+	refreshTimeout = 8 * time.Second
+
+	// fetchTimeout bounds one upstream usage call inside the refresh budget.
 	fetchTimeout = 7 * time.Second
 
 	// maxConcurrentFetches caps parallel upstream calls in one refresh.
@@ -96,6 +102,10 @@ type Service struct {
 	now            func() time.Time
 	claudeUsageURL string
 	codexUsageURL  string
+	// refreshContext returns the context bounding one refresh. It is detached
+	// from every caller so one caller's cancellation cannot abort the refresh
+	// the other waiting callers share.
+	refreshContext func() (context.Context, context.CancelFunc)
 
 	group singleflight.Group
 
@@ -113,11 +123,15 @@ func NewService(cfg func() *config.Config, auths func() []*coreauth.Auth) *Servi
 		now:            time.Now,
 		claudeUsageURL: defaultClaudeUsageURL,
 		codexUsageURL:  defaultCodexUsageURL,
-		lastGood:       make(map[string]lastGood),
+		refreshContext: func() (context.Context, context.CancelFunc) {
+			return context.WithTimeout(context.Background(), refreshTimeout)
+		},
+		lastGood: make(map[string]lastGood),
 	}
 }
 
-// Handle serves GET /v1/quota. It returns 404 unless quota-endpoint.enabled is set.
+// Handle serves GET /v1/quota. It returns 404 unless quota-endpoint.enabled is
+// set, and 401 unless the client API-key middleware authenticated the request.
 func (s *Service) Handle(c *gin.Context) {
 	var cfg *config.Config
 	if s != nil && s.config != nil {
@@ -125,6 +139,12 @@ func (s *Service) Handle(c *gin.Context) {
 	}
 	if cfg == nil || !cfg.QuotaEndpoint.Enabled {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
+		return
+	}
+	// The access middleware lets every request through when no client keys are
+	// configured, so require the principal it sets on success.
+	if !authenticated(c) {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "missing or invalid API key"})
 		return
 	}
 	body, err := s.snapshot(cfg)
@@ -162,6 +182,16 @@ func (s *Service) snapshot(cfg *config.Config) ([]byte, error) {
 		return nil, err
 	}
 	return out.([]byte), nil
+}
+
+// authenticated reports whether the access middleware set a client principal.
+func authenticated(c *gin.Context) bool {
+	value, ok := c.Get("userApiKey")
+	if !ok {
+		return false
+	}
+	principal, ok := value.(string)
+	return ok && strings.TrimSpace(principal) != ""
 }
 
 func (s *Service) fresh() ([]byte, bool) {
@@ -202,6 +232,11 @@ func (s *Service) eligibleAuths() []quotaAuth {
 		if auth.AuthKind() != coreauth.AuthKindOAuth {
 			continue
 		}
+		// SIWC credentials authenticate with a nested token and account; the
+		// usage call would send the wrong ones, so leave them out.
+		if provider == providerCodex && coreauth.IsCodexUseSIWC(auth) {
+			continue
+		}
 		out = append(out, quotaAuth{auth: auth, provider: provider, id: publicAccountID(provider, auth)})
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -225,24 +260,11 @@ func publicAccountID(provider string, auth *coreauth.Auth) string {
 }
 
 // refresh fetches every eligible account concurrently and builds the response.
+// The whole refresh shares one deadline; accounts still pending when it expires
+// count as failed and fall back to their last good windows.
 func (s *Service) refresh(cfg *config.Config) Response {
 	auths := s.eligibleAuths()
-	results := make([]fetchResult, len(auths))
-	// The refresh is shared by every waiting request, so it must not inherit
-	// one caller's cancellation. Each upstream call has its own timeout.
-	ctx := context.Background()
-	sem := make(chan struct{}, maxConcurrentFetches)
-	var wg sync.WaitGroup
-	for i := range auths {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			results[i] = s.fetch(ctx, cfg, auths[i])
-		}(i)
-	}
-	wg.Wait()
+	results := s.fetchAll(cfg, auths)
 
 	now := s.now()
 	resp := Response{Version: 1, Accounts: make([]Account, 0, len(auths))}
@@ -288,6 +310,57 @@ func (s *Service) refresh(cfg *config.Config) Response {
 	return resp
 }
 
+type indexedResult struct {
+	index  int
+	result fetchResult
+}
+
+// fetchAll runs the upstream usage calls under the refresh deadline and returns
+// one result per auth. It returns once every call finished or the deadline passed.
+func (s *Service) fetchAll(cfg *config.Config, auths []quotaAuth) []fetchResult {
+	results := make([]fetchResult, len(auths))
+	if len(auths) == 0 {
+		return results
+	}
+	ctx, cancel := s.refreshContext()
+	defer cancel()
+
+	// Buffered so late workers never block after the deadline returns.
+	done := make(chan indexedResult, len(auths))
+	sem := make(chan struct{}, maxConcurrentFetches)
+	for i := range auths {
+		go func(i int) {
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				done <- indexedResult{index: i, result: fetchResult{err: ctx.Err()}}
+				return
+			}
+			defer func() { <-sem }()
+			fetchCtx, fetchCancel := context.WithTimeout(ctx, fetchTimeout)
+			defer fetchCancel()
+			done <- indexedResult{index: i, result: s.fetch(fetchCtx, cfg, auths[i])}
+		}(i)
+	}
+
+	finished := make([]bool, len(auths))
+	for remaining := len(auths); remaining > 0; remaining-- {
+		select {
+		case r := <-done:
+			results[r.index] = r.result
+			finished[r.index] = true
+		case <-ctx.Done():
+			for i := range results {
+				if !finished[i] {
+					results[i] = fetchResult{err: fmt.Errorf("usage fetch unfinished: %w", ctx.Err())}
+				}
+			}
+			return results
+		}
+	}
+	return results
+}
+
 func (s *Service) fetch(ctx context.Context, cfg *config.Config, qa quotaAuth) fetchResult {
 	switch qa.provider {
 	case providerClaude:
@@ -298,10 +371,12 @@ func (s *Service) fetch(ctx context.Context, cfg *config.Config, qa quotaAuth) f
 	return fetchResult{}
 }
 
-// httpClient returns a client that uses the credential's proxy settings the way
-// normal upstream requests do, bounded by fetchTimeout and never following redirects.
-func httpClient(cfg *config.Config, auth *coreauth.Auth) *http.Client {
-	client := helps.NewProxyAwareHTTPClient(context.Background(), cfg, auth, fetchTimeout)
+// httpClient returns the client the Claude and Codex executors use: the
+// credential's (or global) proxy, the provider TLS fingerprint for
+// api.anthropic.com and chatgpt.com, and no redirects. The caller's context
+// bounds the call.
+func httpClient(ctx context.Context, cfg *config.Config, auth *coreauth.Auth) *http.Client {
+	client := helps.NewUtlsHTTPClient(ctx, cfg, auth, 0)
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return client
 }
