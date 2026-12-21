@@ -46,7 +46,53 @@ type staticModelsJSON struct {
 
 // GetClaudeModels returns the standard Claude model definitions.
 func GetClaudeModels() []*ModelInfo {
-	return cloneModelInfos(getModels().Claude)
+	return WithClaudeBuiltins(cloneModelInfos(getModels().Claude))
+}
+
+// WithClaudeBuiltins adds Claude models released after the remote models.json
+// was last published. Unlike the Codex and xAI built-ins, a catalog entry with
+// the same ID wins, so the remote definition takes over once it ships.
+func WithClaudeBuiltins(models []*ModelInfo) []*ModelInfo {
+	for _, builtin := range []*ModelInfo{claudeBuiltinOpus56ModelInfo(), claudeBuiltinSonnet56ModelInfo()} {
+		found := false
+		for _, model := range models {
+			if model != nil && strings.EqualFold(strings.TrimSpace(model.ID), builtin.ID) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			models = append(models, builtin)
+		}
+	}
+	return models
+}
+
+func claudeBuiltinOpus56ModelInfo() *ModelInfo {
+	webSearch := true
+	return &ModelInfo{
+		ID:                        "claude-opus-5-6",
+		Object:                    "model",
+		Created:                   1797811200, // 2026-12-21
+		OwnedBy:                   "anthropic",
+		Type:                      "claude",
+		DisplayName:               "Claude Opus 5.6",
+		Description:               "Latest premium model for long-running agentic coding and knowledge work",
+		ContextLength:             1000000,
+		MaxCompletionTokens:       128000,
+		Thinking:                  &ThinkingSupport{DynamicAllowed: true, Levels: []string{"low", "medium", "high", "xhigh", "max"}},
+		SupportedInputModalities:  []string{"text", "image"},
+		SupportedOutputModalities: []string{"text"},
+		NativeCapabilities:        &NativeCapabilities{WebSearch: &webSearch},
+	}
+}
+
+func claudeBuiltinSonnet56ModelInfo() *ModelInfo {
+	model := claudeBuiltinOpus56ModelInfo()
+	model.ID = "claude-sonnet-5-6"
+	model.DisplayName = "Claude Sonnet 5.6"
+	model.Description = "Anthropic's Sonnet model with the best combination of speed and intelligence"
+	return model
 }
 
 // GetCopilotModels returns the Copilot presets from the active model catalog.

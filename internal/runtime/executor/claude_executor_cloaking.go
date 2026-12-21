@@ -3335,6 +3335,10 @@ func applyCloakingInternalDoc(
 		model := strings.ToLower(strings.TrimSpace(doc.Get("model").String()))
 		if isClaudeOpus55Model(model) {
 			_ = doc.SetRawBytes("fallbacks", []byte(`[{"model":"claude-opus-4-8"}]`))
+		} else if isClaudeOpus56Model(model) {
+			_ = doc.SetRawBytes("fallbacks", []byte(`[{"model":"claude-opus-5-5"}]`))
+		} else if isClaudeSonnet56Model(model) {
+			_ = doc.SetRawBytes("fallbacks", []byte(`[{"model":"claude-sonnet-5-5"}]`))
 		} else if isClaudeFable51Model(model) {
 			_ = doc.SetRawBytes("fallbacks", []byte(`[{"model":"claude-opus-5"}]`))
 		}
