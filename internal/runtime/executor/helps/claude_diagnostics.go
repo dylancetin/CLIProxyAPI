@@ -325,7 +325,7 @@ func BeginClaudeContinuity(credentialIdentity, sessionID string, isNewPromptTurn
 // prior committed response (even when diagnostics filtering omitted
 // previousMessageID and the upstream response lacked a Request-Id).
 //
-// Claude Code 2.1.337 stamps a position on each user prompt when it is typed
+// Claude Code 2.1.354 stamps a position on each user prompt when it is typed
 // and every request of that prompt (including tool-result continuations)
 // reuses it. promptIndex is the 0-based ordinal of the active prompt and
 // turnIndex its 1-based ordinal; both stay fixed until a new prompt starts.

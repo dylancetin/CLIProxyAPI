@@ -1861,7 +1861,7 @@ func applyClaudeHeadersWithDeviceProfile(
 	identityHeader("Anthropic-Version", "2023-06-01")
 	identityHeader("Anthropic-Dangerous-Direct-Browser-Access", "true")
 	identityHeader("X-App", "cli")
-	// Values below match Claude Code 2.1.337 / @anthropic-ai/sdk 0.128.0.
+	// Values below match Claude Code 2.1.354 / @anthropic-ai/sdk 0.128.0.
 	identityHeader("X-Stainless-Retry-Count", "0")
 	identityHeader("X-Stainless-Runtime", "node")
 	identityHeader("X-Stainless-Lang", "js")
@@ -1936,7 +1936,7 @@ func applyClaudeHeadersWithDeviceProfile(
 	// to a proxy. Unconfirmed caller values are never forwarded; CPA sets
 	// authoritative defaults instead.
 	//
-	// Claude Code 2.1.337 derives both request classes from the query source:
+	// Claude Code 2.1.354 derives both request classes from the query source:
 	// the main thread is main/main, a foreground subagent is
 	// subagent/blocking-subagent, and the quota probe (quota_check) and session
 	// title helper (generate_session_title) are auxiliary/summary-extraction.

@@ -456,7 +456,7 @@ func claudeTurnOriginForEntrypoint(entrypoint string) string {
 }
 
 // claudeBillingTurnPosition maps the continuity counters (0-based prompt
-// ordinal, 1-based turn ordinal) to Claude Code 2.1.337's cc_prompt_index and
+// ordinal, 1-based turn ordinal) to Claude Code 2.1.354's cc_prompt_index and
 // cc_turn_index. Each new prompt advances the turn index by one, and the prompt
 // index only for a human-origin turn: an interactive (cli) session goes 1/1,
 // 2/2, ... while an SDK session keeps cc_prompt_index=0 and goes 0/1, 0/2, ...
@@ -1240,12 +1240,12 @@ func claudeCodeIdentityForEntrypoint(entrypoint string) string {
 
 func checkSystemInstructionsWithMode(payload []byte, strictMode bool, keepCallerSystemTopLevel ...bool) []byte {
 	keepAtTopLevel := len(keepCallerSystemTopLevel) > 0 && keepCallerSystemTopLevel[0]
-	return checkSystemInstructionsWithSigningMode(payload, strictMode, false, "2.1.337", "cli", "", keepAtTopLevel)
+	return checkSystemInstructionsWithSigningMode(payload, strictMode, false, "2.1.354", "cli", "", keepAtTopLevel)
 }
 
 func checkSystemInstructionsWithModeDoc(doc *ojson.Doc, strictMode bool, keepCallerSystemTopLevel ...bool) bool {
 	keepAtTopLevel := len(keepCallerSystemTopLevel) > 0 && keepCallerSystemTopLevel[0]
-	return checkSystemInstructionsWithSigningModeDoc(doc, strictMode, false, "2.1.337", "cli", "", keepAtTopLevel)
+	return checkSystemInstructionsWithSigningModeDoc(doc, strictMode, false, "2.1.354", "cli", "", keepAtTopLevel)
 }
 
 // checkSystemInstructionsWithSigningMode keeps the top-level system in Claude

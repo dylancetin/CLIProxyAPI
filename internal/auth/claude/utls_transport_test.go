@@ -52,7 +52,8 @@ func TestUtlsRoundTripperBoundsTLSHandshake(t *testing.T) {
 
 // TestClaudeOAuthTLSClientHelloSpecMatchesNative334Capture pins the OAuth
 // control-plane ClientHello of the native Claude Code 2.1.334 build (Bun 1.4.6)
-// sent to api.anthropic.com.
+// sent to api.anthropic.com, with the ML-DSA-65/87/44 signature algorithms that
+// Bun 1.5.0 (Claude Code 2.1.354) prepends for every BoringSSL client.
 func TestClaudeOAuthTLSClientHelloSpecMatchesNative334Capture(t *testing.T) {
 	t.Parallel()
 
@@ -60,7 +61,7 @@ func TestClaudeOAuthTLSClientHelloSpecMatchesNative334Capture(t *testing.T) {
 	const wantJA3MD5 = "5355e3851d76d069ab8a98fdb51cf1b4"
 	wantCipherSuites := []uint16{4865, 4866, 4867, 49199, 49195, 49200, 49196, 49191, 52393, 52392, 49161, 49171, 49162, 49172, 156, 157, 47, 53}
 	wantExtensions := []uint16{0, 23, 65281, 10, 11, 35, 13, 51, 45, 43}
-	wantSignatureAlgorithms := []tls.SignatureScheme{1027, 2052, 1025, 1283, 2053, 1281, 2054, 1537, 2055, 1539, 513}
+	wantSignatureAlgorithms := []tls.SignatureScheme{0x0905, 0x0906, 0x0904, 1027, 2052, 1025, 1283, 2053, 1281, 2054, 1537, 2055, 1539, 513}
 	wantKeyShareGroups := []tls.CurveID{tls.X25519MLKEM768, tls.X25519}
 
 	spec := claudeOAuthTLSClientHelloSpec()
@@ -91,8 +92,8 @@ func TestClaudeOAuthTLSClientHelloSpecMatchesNative334Capture(t *testing.T) {
 	}
 
 	record := captureClaudeOAuthClientHello(t)
-	if got := len(record) - 9; got != 1473 {
-		t.Fatalf("ClientHello length = %d, want 1473", got)
+	if got := len(record) - 9; got != 1479 {
+		t.Fatalf("ClientHello length = %d, want 1479", got)
 	}
 	wire, errFingerprint := (&tls.Fingerprinter{}).FingerprintClientHello(record)
 	if errFingerprint != nil {

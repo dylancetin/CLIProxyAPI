@@ -20,7 +20,7 @@ import (
 // User-Agent and Content-Length ahead of the sorted block, so those four
 // positions cannot be matched without replacing the request serialiser; the real
 // client carries User-Agent inside the sorted block at index 3. The request
-// class, prompt and tools-used headers were added later; 2.1.337 sends
+// class, prompt and tools-used headers were added later; 2.1.354 sends
 // x-claude-1p-request-class right after x-app.
 var claudeCode2_1_220WireHeaderOrder = []string{
 	"Accept",
