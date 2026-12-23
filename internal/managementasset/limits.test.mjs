@@ -293,10 +293,14 @@ test("1% is weighed over cycles that moved at least three points", () => {
   assert.equal(h.onePercent([]), null);
 });
 
-test("a cycle without prices keeps its tokens and leaves the money out", () => {
-  const got = h.onePercent([cycle(0, 10, 100, null, { unpriced_models: ["glm"] }), cycle(0, 10, 300, 20, { unpriced_models: ["glm", "kimi"] })]);
-  near(got.tokens, 20);
-  near(got.cost, 2);
+test("a cycle with an unpriced model keeps its tokens and leaves the money out", () => {
+  const partly = cycle(0, 10, 300, 20, { unpriced_models: ["glm", "kimi"] });
+  // 20 dollars bought only a part of the ten points, so they say nothing about one.
+  assert.deepEqual(plain(h.onePercent([partly])), { rows: [{ from: T0, to: T0 + DAY, delta: 10, tokens: 30, cost: null, unpriced: ["glm", "kimi"] }], tokens: 30, cost: null, unpriced: ["glm", "kimi"] });
+  // The money then comes from the fully priced cycles alone.
+  const got = h.onePercent([cycle(0, 10, 100, null, { unpriced_models: ["glm"] }), partly, cycle(0, 20, 200, 60)]);
+  near(got.tokens, 600 / 40);
+  near(got.cost, 3);
   assert.deepEqual(plain(got.unpriced), ["glm", "kimi"]);
   assert.equal(h.onePercent([cycle(0, 10, 100, null)]).cost, null);
 });

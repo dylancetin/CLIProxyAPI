@@ -175,11 +175,12 @@
   }
 
   // Tokens and API-price value behind each percentage point. The sums weigh long
-  // cycles more, so rounding of the percentages matters less.
+  // cycles more, so rounding of the percentages matters less. A cycle with an
+  // unpriced model has no value: its points also paid for what has no price.
   function onePercent(cycles) {
     const rows = cycles.filter((cycle) => cycle.last - cycle.start >= MIN_DELTA && num(cycle.usage?.tokens) > 0).map((cycle) => {
-      const delta = cycle.last - cycle.start, cost = finite(cycle.usage.cost_usd);
-      return { from: cycle.from, to: cycle.to, delta, tokens: cycle.usage.tokens / delta, cost: cost == null ? null : cost / delta, unpriced: list(cycle.usage.unpriced_models) };
+      const delta = cycle.last - cycle.start, unpriced = list(cycle.usage.unpriced_models), cost = unpriced.length ? null : finite(cycle.usage.cost_usd);
+      return { from: cycle.from, to: cycle.to, delta, tokens: cycle.usage.tokens / delta, cost: cost == null ? null : cost / delta, unpriced };
     });
     if (!rows.length) return null;
     const mean = (field) => {
