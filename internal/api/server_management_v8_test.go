@@ -94,6 +94,7 @@ func TestManagementV8IndependentContract(t *testing.T) {
 		"GET /v8/management/observability/logs", "GET /v8/management/observability/usage/queue",
 		"GET /v8/management/observability/usage/api-keys", "GET /v8/management/observability/usage/series",
 		"GET /v8/management/observability/usage/summary", "GET /v8/management/observability/usage/dimensions",
+		"GET /v8/management/observability/usage/limits",
 		"GET /v8/management/observability/usage/prices", "PUT /v8/management/observability/usage/prices",
 		"GET /v8/management/credentials", "POST /v8/management/credentials", "POST /v8/management/credentials/verify",
 		"GET /v8/management/oauth/auth-url", "POST /v8/management/oauth/auth-url", "POST /v8/management/oauth/import", "POST /v8/management/oauth/callback",
@@ -168,6 +169,7 @@ func TestManagementV8IndependentContract(t *testing.T) {
 		{http.MethodGet, "series", ""},
 		{http.MethodGet, "summary", ""},
 		{http.MethodGet, "dimensions", ""},
+		{http.MethodGet, "limits", ""},
 		{http.MethodGet, "prices", ""},
 		{http.MethodPut, "prices", `{"prices":{}}`},
 	} {

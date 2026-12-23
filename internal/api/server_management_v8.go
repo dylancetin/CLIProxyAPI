@@ -63,6 +63,7 @@ func (s *Server) registerManagementV8Routes() {
 	v8.GET("/observability/usage/series", s.mgmt.GetUsageSeries)
 	v8.GET("/observability/usage/summary", s.mgmt.GetUsageSummary)
 	v8.GET("/observability/usage/dimensions", s.mgmt.GetUsageDimensions)
+	v8.GET("/observability/usage/limits", s.mgmt.GetUsageLimits)
 	v8.GET("/observability/usage/prices", s.mgmt.GetUsagePrices)
 	v8.PUT("/observability/usage/prices", s.mgmt.PutUsagePrices)
 

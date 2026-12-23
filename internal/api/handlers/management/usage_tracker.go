@@ -49,6 +49,8 @@ type usageSeriesStore interface {
 	QuerySeries(ctx context.Context, q usagestore.Query, prices usagestore.Prices) (usagestore.SeriesResult, error)
 	QueryBreakdown(ctx context.Context, from, to time.Time, dim usagestore.Dimension, filters map[usagestore.Dimension][]string, prices usagestore.Prices) ([]usagestore.BreakdownRow, error)
 	QueryDimensionValues(ctx context.Context, from, to time.Time) (map[usagestore.Dimension][]string, error)
+	QueryLimits(ctx context.Context, from, to time.Time) (usagestore.LimitsResult, error)
+	QueryAccountModels(ctx context.Context, authID string, from, to time.Time) ([]usagestore.BreakdownRow, bool, error)
 }
 
 // pricesStore is the source of model prices for usage queries and the prices endpoints.

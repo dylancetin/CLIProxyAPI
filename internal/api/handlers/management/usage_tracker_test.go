@@ -39,6 +39,7 @@ type fakeUsageStore struct {
 	seriesPrices   []usagestore.Prices
 	breakdownCalls []fakeBreakdownCall
 	valueCalls     [][2]time.Time
+	limitCalls     [][2]time.Time
 }
 
 func (f *fakeUsageStore) QuerySeries(_ context.Context, q usagestore.Query, prices usagestore.Prices) (usagestore.SeriesResult, error) {
@@ -63,10 +64,21 @@ func (f *fakeUsageStore) QueryDimensionValues(_ context.Context, from, to time.T
 	return f.values, f.err
 }
 
+func (f *fakeUsageStore) QueryLimits(_ context.Context, from, to time.Time) (usagestore.LimitsResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.limitCalls = append(f.limitCalls, [2]time.Time{from, to})
+	return usagestore.LimitsResult{}, f.err
+}
+
+func (f *fakeUsageStore) QueryAccountModels(context.Context, string, time.Time, time.Time) ([]usagestore.BreakdownRow, bool, error) {
+	return nil, true, f.err
+}
+
 func (f *fakeUsageStore) calls() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return len(f.seriesCalls) + len(f.breakdownCalls) + len(f.valueCalls)
+	return len(f.seriesCalls) + len(f.breakdownCalls) + len(f.valueCalls) + len(f.limitCalls)
 }
 
 type fakePricesStore struct {
@@ -114,6 +126,7 @@ func serveUsageTracker(t *testing.T, h *Handler, method, target, body string) *h
 	router.GET("/usage/series", h.GetUsageSeries)
 	router.GET("/usage/summary", h.GetUsageSummary)
 	router.GET("/usage/dimensions", h.GetUsageDimensions)
+	router.GET("/usage/limits", h.GetUsageLimits)
 	router.GET("/usage/prices", h.GetUsagePrices)
 	router.PUT("/usage/prices", h.PutUsagePrices)
 	req := httptest.NewRequest(method, target, strings.NewReader(body))
@@ -325,6 +338,7 @@ func TestUsageQueriesRejectInvalidParameters(t *testing.T) {
 		{"summary bad range", "/usage/summary?from=2026-11-02T00:00:00Z&to=2026-11-01T00:00:00Z", "to must be after from"},
 		{"summary unknown filter", "/usage/summary?filter.colour=red", `unknown filter dimension "colour"`},
 		{"dimensions bad time", "/usage/dimensions?from=nope", "from must be RFC3339 or unix seconds"},
+		{"limits bad range", "/usage/limits?from=2026-11-02T00:00:00Z&to=2026-11-01T00:00:00Z", "to must be after from"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := serveUsageTracker(t, h, http.MethodGet, tc.target, "")
@@ -439,6 +453,7 @@ func TestUsageEndpointsReturn503WhenDisabled(t *testing.T) {
 		{http.MethodGet, "/usage/series", ""},
 		{http.MethodGet, "/usage/summary", ""},
 		{http.MethodGet, "/usage/dimensions", ""},
+		{http.MethodGet, "/usage/limits", ""},
 		{http.MethodGet, "/usage/prices", ""},
 		{http.MethodPut, "/usage/prices", `{"prices":{}}`},
 	} {
@@ -455,7 +470,7 @@ func TestUsageStoreErrorsReturnGeneric500(t *testing.T) {
 		values: map[usagestore.Dimension][]string{usagestore.DimAPIKey: {"hash-1"}},
 	}
 	h, _ := newUsageTrackerHandler(store)
-	for _, target := range []string{"/usage/series", "/usage/summary", "/usage/dimensions"} {
+	for _, target := range []string{"/usage/series", "/usage/summary", "/usage/dimensions", "/usage/limits"} {
 		rec := serveUsageTracker(t, h, http.MethodGet, target, "")
 		if rec.Code != http.StatusInternalServerError || strings.TrimSpace(rec.Body.String()) != `{"error":"usage query failed"}` {
 			t.Fatalf("%s: status=%d body=%s", target, rec.Code, rec.Body.String())
@@ -469,7 +484,7 @@ func TestUsageStoreClosedReturns503(t *testing.T) {
 		values: map[usagestore.Dimension][]string{usagestore.DimAPIKey: {"hash-1"}},
 	}
 	h, _ := newUsageTrackerHandler(store)
-	for _, target := range []string{"/usage/series", "/usage/summary", "/usage/dimensions"} {
+	for _, target := range []string{"/usage/series", "/usage/summary", "/usage/dimensions", "/usage/limits"} {
 		rec := serveUsageTracker(t, h, http.MethodGet, target, "")
 		if rec.Code != http.StatusServiceUnavailable || strings.TrimSpace(rec.Body.String()) != `{"error":"usage tracker disabled"}` {
 			t.Fatalf("%s: status=%d body=%s", target, rec.Code, rec.Body.String())
@@ -488,7 +503,7 @@ func TestUsageQueryRacingTrackerDisableReturns503(t *testing.T) {
 	if errClose := store.Close(); errClose != nil {
 		t.Fatal(errClose)
 	}
-	for _, target := range []string{"/usage/series", "/usage/summary", "/usage/dimensions"} {
+	for _, target := range []string{"/usage/series", "/usage/summary", "/usage/dimensions", "/usage/limits"} {
 		rec := serveUsageTracker(t, h, http.MethodGet, target, "")
 		if rec.Code != http.StatusServiceUnavailable || strings.TrimSpace(rec.Body.String()) != `{"error":"usage tracker disabled"}` {
 			t.Fatalf("%s: status=%d body=%s", target, rec.Code, rec.Body.String())
@@ -513,7 +528,8 @@ func TestUsageQueryCanceledByClientIsNotAnError(t *testing.T) {
 		router.GET("/usage/series", h.GetUsageSeries)
 		router.GET("/usage/summary", h.GetUsageSummary)
 		router.GET("/usage/dimensions", h.GetUsageDimensions)
-		for _, target := range []string{"/usage/series", "/usage/summary", "/usage/dimensions"} {
+		router.GET("/usage/limits", h.GetUsageLimits)
+		for _, target := range []string{"/usage/series", "/usage/summary", "/usage/dimensions", "/usage/limits"} {
 			ctx, cancel := context.WithCancel(context.Background())
 			cancel()
 			req := httptest.NewRequest(http.MethodGet, target, nil).WithContext(ctx)
