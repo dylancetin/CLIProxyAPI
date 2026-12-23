@@ -13,6 +13,9 @@
   const DAY = 24 * HOUR;
   const WEEK = 7 * DAY;
   const RANGES = { "24h": DAY, "7d": WEEK, "30d": 30 * DAY, "90d": 90 * DAY };
+  // Above this length (limitThinAfter in internal/usagestore) the server returns
+  // only the last reading of each hour.
+  const THINNED = 35 * DAY;
   // Up to JITTER a reset time counts as unchanged; a fall by DROP points is a reset.
   const JITTER = 600;
   const DROP = 5;
@@ -35,8 +38,11 @@
 
   const toSample = (at, used, reset) => ({ at, used: clamp(used, 0, 100), reset: finite(reset) });
 
-  function normalize(response) {
-    const interval = num(response?.interval_seconds) || 900;
+  // recent is a second response for the last days in full detail. Its windows
+  // are kept beside the thinned ones, for everything that looks at the present.
+  function normalize(response, recent = null) {
+    const interval = num(response?.interval_seconds) || 900, step = num(response?.step_seconds) || interval;
+    const detailed = new Map(recent ? normalize(recent).items.map((item) => [item.key, item]) : []);
     const accounts = list(response?.accounts).filter((account) => account && typeof account === "object");
     const labels = accounts.map((account) => String(account.label || account.provider || account.id || ""));
     const items = accounts.flatMap((account, i) => {
@@ -52,14 +58,14 @@
           start: num(cycle.start_percent), peak: num(cycle.peak_percent), last: num(cycle.last_percent),
           usage: cycle.usage && typeof cycle.usage === "object" ? cycle.usage : null,
         })).sort((a, b) => b.from - a.from);
-        const label = String(window.label || window.id || "");
+        const label = String(window.label || window.id || ""), key = `${id}/${window.id}`;
         return {
-          key: `${id}/${window.id}`, id: String(window.id ?? ""), account: id, accountName: name, provider: String(account.provider ?? ""),
+          key, step, recent: detailed.get(key) || null, id: String(window.id ?? ""), account: id, accountName: name, provider: String(account.provider ?? ""),
           label, name: accounts.length > 1 ? `${name} · ${label}` : label, period: periodOf(window), latest, samples, cycles,
         };
       });
     });
-    return { interval, step: num(response?.step_seconds) || interval, first: finite(response?.first_sample_at), items };
+    return { interval, step, first: finite(response?.first_sample_at), items };
   }
 
   // Splits readings into limit cycles by the rules of splitLimitCycles in
@@ -133,13 +139,14 @@
   }
 
   // Extends the recent pace to the reset. The further away the reset is, the
-  // more history it takes, up to one full lookback.
-  function forecast(samples, reset, period, interval, known) {
-    const lookback = lookbackOf(period), recent = burn(samples, lookback, known), end = samples.at(-1);
+  // more history it takes, up to one full lookback. That always has room for
+  // enough readings, even when they are step seconds apart.
+  function forecast(samples, reset, period, step, known) {
+    const lookback = Math.max(lookbackOf(period), (MIN_READINGS - 1) * step), recent = burn(samples, lookback, known), end = samples.at(-1);
     if (!recent || reset == null || end.at >= reset) return null;
     const needed = Math.max(HOUR, Math.min(lookback, (reset - recent.first) / 3));
     if (recent.span < needed || recent.count < MIN_READINGS) {
-      return { ready: false, readyAt: Math.max(recent.first + needed, end.at + Math.max(1, MIN_READINGS - recent.count) * interval) };
+      return { ready: false, readyAt: Math.max(recent.first + needed, end.at + Math.max(1, MIN_READINGS - recent.count) * step) };
     }
     const rate = recent.points / recent.span, percent = end.used + rate * (reset - end.at);
     return { ready: true, rate, span: recent.span, percent, hitAt: percent >= 100 ? end.at + (100 - end.used) / rate : null };
@@ -149,7 +156,7 @@
   // appearing while the others go on is gone, not late. An account can also just
   // be failing for a while, so it is gone only a day behind anyNewest.
   function assess(item, now, interval, newest, anyNewest = newest) {
-    const { latest, samples, period, cycles } = item;
+    const { latest, samples, period, cycles, step = interval } = item.recent || item;
     if (!latest) return { level: "none" };
     const current = cycles.find((cycle) => !cycle.ended);
     const pace = paceLine(latest.reset, period, current?.early ? { at: current.from, used: current.start } : null);
@@ -161,7 +168,7 @@
     if (left != null && left <= 0) return { ...state, level: "passed", pace: null };
     if (latest.used >= 100) return { ...state, level: "full" };
     if (left == null) return { ...state, level: "unscheduled" };
-    const next = forecast(samples.length ? samples : [latest], latest.reset, period, interval, cycles);
+    const next = forecast(samples.length ? samples : [latest], latest.reset, period, step, cycles);
     const room = (100 - latest.used) / left;
     if (!next?.ready) return { ...state, room, readyAt: next?.readyAt ?? null, level: "collecting" };
     return { ...state, ...next, room, level: next.hitAt != null ? "over" : next.percent >= TIGHT ? "tight" : "ok" };
@@ -306,6 +313,14 @@
 
   const DEFAULT_VIEW = { range: "7d", table: false, cyclesOf: "", slots: [] };
 
+  // What to request for a range, as [from, to]. The limits cover at least a week,
+  // and thinned ones come with that week in full, so that the forecast does not
+  // change with the shown range.
+  function loadSpans(range, now) {
+    const length = RANGES[range], since = (span) => [floorTo(now - span, 900), Math.ceil(now)], hour = floorTo(now, HOUR);
+    return { limits: since(Math.max(length, WEEK)), recent: length > THINNED ? since(WEEK) : null, heat: [hour - (range === "90d" ? 12 : 4) * WEEK, hour + HOUR] };
+  }
+
   function sanitizeView(raw) {
     const view = { ...DEFAULT_VIEW, slots: [] };
     if (!raw || typeof raw !== "object") return view;
@@ -407,7 +422,7 @@
   if (harness && typeof harness === "object") {
     Object.assign(harness, {
       periodOf, normalize, splitCycles, splitGaps, paceLine, paceAt, burn, forecast, assess, onePercent, cycleBounds, modelShares,
-      heatBuckets, heatLevel, roundTime, rough, resetMarks, paceRamps, chartDomain, timeTicks, assignSlots, sanitizeView, spanText, percentText, shareText, csvRows, translate, STRINGS,
+      heatBuckets, heatLevel, roundTime, rough, resetMarks, paceRamps, chartDomain, timeTicks, assignSlots, loadSpans, sanitizeView, spanText, percentText, shareText, csvRows, translate, STRINGS,
     });
     return;
   }
@@ -459,17 +474,17 @@
     loading = true;
     if (!quiet) renderState();
     try {
-      // At least a week, so the forecast does not change with the shown range.
-      const to = Math.ceil(now), from = floorTo(now - Math.max(length, WEEK), 900);
-      const weeks = view.range === "90d" ? 12 : 4, heatFrom = floorTo(now - weeks * WEEK, HOUR);
-      const [limits, series] = await Promise.all([
-        api(`limits?from=${from}&to=${to}`, { signal }),
-        api(`series?from=${heatFrom}&to=${floorTo(now, HOUR) + HOUR}&bucket=hour&group=provider&limit=100`, { signal }).catch((failure) => {
-          if (failure?.name === "AbortError") throw failure;
-          return null;
-        })]);
+      const spans = loadSpans(view.range, now), get = (path, [from, to]) => api(`${path}from=${from}&to=${to}`, { signal });
+      // The page works without these, only with less.
+      const optional = (request) => request.catch((failure) => {
+        if (failure?.name === "AbortError") throw failure;
+        return null;
+      });
+      const [limits, recent, series] = await Promise.all([
+        get("limits?", spans.limits), spans.recent && optional(get("limits?", spans.recent)),
+        optional(get("series?bucket=hour&group=provider&limit=100&", spans.heat))]);
       if (seq !== loadSeq) return;
-      data = { ...normalize(limits), from: now - length, now, series: series && kit.densify(series), at: Date.now() };
+      data = { ...normalize(limits, recent), from: now - length, now, series: series && kit.densify(series), at: Date.now() };
       view.slots = [...assignSlots(data.items.map((item) => item.key), view.slots)].slice(-SLOTS);
       saveView();
       const slots = new Map(view.slots);

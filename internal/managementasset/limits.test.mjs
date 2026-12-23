@@ -192,6 +192,58 @@ test("the forecast extends the recent pace to the reset", () => {
   assert.deepEqual(plain([idle.rate, idle.percent]), [0, 20]);
 });
 
+// A limits response as the server builds it: above 35 days only the last reading of each hour is left.
+function history(days, end, windows) {
+  const step = days > 35 ? HOUR : STEP;
+  return { interval_seconds: STEP, step_seconds: step, accounts: [{ id: "a", label: "Max", windows: windows.map(({ reading, ...window }) => {
+    const samples = [];
+    for (let at = end - days * DAY; at <= end; at += STEP) {
+      if (samples.length && Math.floor(samples.at(-1)[0] / step) === Math.floor(at / step)) samples.pop();
+      samples.push([at, ...reading(at)]);
+    }
+    return { ...window, samples };
+  }) }] };
+}
+
+test("hourly readings of a long range do not change the forecast", () => {
+  const end = T0 + 4 * DAY + 2 * HOUR + 2 * STEP, now = end + 60;
+  const cycling = (period, used) => (at) => {
+    const start = T0 + Math.floor((at - T0) / period) * period;
+    return [used(at - start), start + period];
+  };
+  const windows = [
+    // 5.5 points a quarter hour, so 100% comes 27 minutes before the reset.
+    { id: "five_hour", kind: "session", label: "5-hour", reading: cycling(5 * HOUR, (age) => (5.5 * age) / STEP) },
+    // Ever faster, so the result depends on where the lookback begins.
+    { id: "seven_day", kind: "weekly", label: "Weekly", reading: cycling(WEEK, (age) => Math.floor(40 * (age / WEEK) ** 2)) },
+  ];
+  const states = (data) => plain(data.items.map((entry) => h.assess(entry, now, data.interval, end)));
+  const week = states(h.normalize(history(7, end, windows))), month = states(h.normalize(history(30, end, windows)));
+  assert.deepEqual(week.map((state) => state.level), ["over", "ok"]);
+  near(week[0].hitAt, T0 + 95 * HOUR + (100 / 5.5) * STEP, 0);
+  assert.deepEqual(month, week);
+  assert.deepEqual(states(h.normalize(history(90, end, windows), history(7, end, windows))), week);
+  // The graph itself keeps the hourly readings of its range.
+  assert.equal(h.normalize(history(90, end, windows), history(7, end, windows)).items[0].samples.length, 90 * 24 + 1);
+
+  // Without the second response the hourly readings must do. They take a longer
+  // look back, but the warning stays and nothing waits for a forecast forever.
+  for (const missing of [null, { accounts: [] }]) {
+    const alone = states(h.normalize(history(90, end, windows), missing));
+    assert.deepEqual(alone.map((state) => state.level), ["over", "ok"]);
+    assert.ok(alone[0].span >= 3 * HOUR && alone[0].span < 4 * HOUR);
+  }
+});
+
+test("a long range loads the last week again, as the shorter ones have it", () => {
+  const now = T0 + 10 * HOUR + 400, week = h.loadSpans("7d", now).limits;
+  assert.deepEqual(plain(week), [T0 + 10 * HOUR - WEEK, now]);
+  assert.deepEqual(plain(h.loadSpans("90d", now).recent), plain(week));
+  assert.deepEqual(plain(h.loadSpans("90d", now).limits), [T0 + 10 * HOUR - 90 * DAY, now]);
+  for (const range of ["24h", "7d", "30d"]) assert.equal(h.loadSpans(range, now).recent, null);
+  assert.deepEqual(plain(h.loadSpans("24h", now).limits), plain(week));
+});
+
 const item = (samples, extra = {}) => ({ latest: samples.at(-1) || null, samples, period: WEEK, cycles: [], ...extra });
 const levelAt = (entry, now, newest = entry.latest?.at ?? 0) => h.assess(entry, now, STEP, newest).level;
 
