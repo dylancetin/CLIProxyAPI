@@ -8,8 +8,10 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/usagestore"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
@@ -341,6 +343,32 @@ func TestSamplerStopDoesNotWaitForUpstream(t *testing.T) {
 	if got := weeklySamples(t, store, clock); len(got) != 0 {
 		t.Fatalf("samples = %v, want none", got)
 	}
+}
+
+func TestSamplerStopWaitsForRunningSample(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		// Reading the config is the first step of a sample; without one it ends there.
+		svc := NewService(func() *config.Config {
+			<-release
+			return nil
+		}, nil)
+		stop := svc.StartSampler(nil)
+		stopped := make(chan struct{})
+		go func() {
+			stop()
+			close(stopped)
+		}()
+		// Returns once the sampler is held and stop has either returned or is waiting for it.
+		synctest.Wait()
+		select {
+		case <-stopped:
+			t.Error("stop returned while a sample was running; the store would close under it")
+		default:
+		}
+		close(release)
+		<-stopped
+	})
 }
 
 func TestSamplerStoresReadings(t *testing.T) {
