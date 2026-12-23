@@ -90,6 +90,40 @@ test("a window that loses its reset time after the reset did not reset early", (
   assert.deepEqual(plain(h.splitCycles([])), []);
 });
 
+// The store's own cases, so that the marks in the graph and the listed cycles agree.
+const fixture = JSON.parse(readFileSync(new URL("../usagestore/testdata/limit_cycles.json", import.meta.url), "utf8"));
+const minutes = (value) => (value == null ? null : T0 + value * 60);
+for (const { name, samples, cycles } of fixture.cases) {
+  test(`cycles as the server splits them: ${name}`, () => {
+    const readings = samples.map(([at, used, reset]) => sample(minutes(at), used, minutes(reset)));
+    const want = cycles.map(([from, to, reset, , early, start, peak, last]) => ({ from: minutes(from), to: minutes(to), reset: minutes(reset), early, start, peak, last }));
+    const shape = (list) => plain(list.map((part) => ({ from: part.samples[0].at, to: part.to, reset: part.reset, early: part.early, start: part.start, peak: part.peak, last: part.last })));
+    const byRules = h.splitCycles(readings);
+    assert.deepEqual(shape(byRules), want);
+    // Listed cycles give the same result, whether the server lists all of them or only the newest.
+    assert.deepEqual(plain(h.splitCycles(readings, [...want].reverse())), plain(byRules));
+    assert.deepEqual(plain(h.splitCycles(readings, want.slice(-1))), plain(byRules));
+  });
+}
+
+test("listed cycles win over what thinned readings show", () => {
+  // The hourly readings miss that 60% fell to 40% and rose again within the hour.
+  const reset = T0 + 5 * DAY, readings = [0, 1, 2, 3].map((i) => sample(T0 + i * HOUR, 57 + i, reset));
+  const known = [
+    { from: T0 + HOUR + 1800, to: T0 + 3 * HOUR, reset, early: true, start: 40, peak: 60, last: 60 },
+    { from: T0, to: T0 + HOUR + 900, reset, early: false, start: 57, peak: 60, last: 60 },
+  ];
+  assert.equal(h.splitCycles(readings).length, 1);
+  const cycles = h.splitCycles(readings, known);
+  assert.deepEqual(plain(cycles.map((part) => [part.at, part.early, part.before, part.start, part.samples.length])), [[null, false, null, 57, 2], [T0 + HOUR + 1800, true, 60, 40, 2]]);
+  // A cycle too short for any hourly reading still has its mark.
+  const brief = [{ ...known[0], from: T0 + 2 * HOUR }, { ...known[0], from: T0 + HOUR + 1800, to: T0 + HOUR + 2700 }, known[1]];
+  assert.deepEqual(plain(h.splitCycles(readings, brief).map((part) => part.samples.length)), [2, 0, 2]);
+  assert.equal(h.burn(readings, DAY, brief).points, 1 + 1);
+  // An early reset before the shown range still tells where its pace starts.
+  assert.deepEqual(plain(h.splitCycles(readings.slice(2), known).map((part) => [part.at, part.early])), [[T0 + HOUR + 1800, true]]);
+});
+
 test("one missing reading splits the line, in both resolutions", () => {
   const samples = [0, 1, 2, 4, 5, 9].map((i) => sample(T0 + i * STEP, i));
   assert.deepEqual(plain(h.splitGaps(samples, STEP).map((part) => part.map((entry) => entry.used))), [[0, 1, 2], [4, 5], [9]]);
@@ -175,6 +209,10 @@ test("every state of a window gets its own level", () => {
   assert.equal(levelAt(item(day(5)), end + HOUR, end + HOUR), "gone");
   assert.equal(levelAt(item(day(5)), end + HOUR, end), "stale");
   assert.equal(levelAt(item(day(5)), end + 1200, end + 900), "ok");
+  // Another account goes on: a failing one is stale for a day, then it is gone.
+  const beside = (age) => h.assess(item(day(5)), end + age, STEP, end, end + age);
+  assert.equal(beside(DAY).level, "stale");
+  assert.deepEqual(plain([beside(DAY + STEP).level, beside(DAY + STEP).login]), ["gone", true]);
 });
 
 test("only live windows carry a pace, and an early reset restarts it", () => {
@@ -224,6 +262,10 @@ test("cycle rows know their real bounds and what the readings miss", () => {
   assert.deepEqual(plain([partial.start, partial.end, partial.cutShort, partial.earlyStop, partial.lateStart]), [T0, T0 + 7 * DAY, false, true, true]);
   const [open2] = h.cycleBounds({ cycles: [entry(T0, T0 + DAY, null)], period: null }, STEP);
   assert.deepEqual(plain([open2.start, open2.end, open2.earlyStop]), [T0, T0 + DAY, false]);
+  // Unused overnight, a 5-hour limit starts with its first use, not with the first unused reading.
+  const night = (peak) => h.cycleBounds({ cycles: [entry(T0, T0 + 13 * HOUR, T0 + 14 * HOUR, { peak })], period: 5 * HOUR }, STEP)[0];
+  assert.deepEqual(plain([night(50).start, night(50).end, night(50).lateStart]), [T0 + 9 * HOUR, T0 + 14 * HOUR, false]);
+  assert.equal(night(0).start, T0);
 });
 
 test("model shares use money only when every model has a price", () => {
@@ -288,6 +330,9 @@ test("reset marks: early ones stay apart, dense ones thin out, shared ones merge
   assert.deepEqual(plain([marks[0].events[0].from, marks[0].events[0].to]), [60, 5]);
   const hourly = parts(item(Array.from({ length: 288 }, (_, i) => sample(T0 + i * STEP, i % 4, T0 + (Math.floor(i / 4) + 1) * HOUR)), { state: { reset: null, level: "ok" } }));
   assert.equal(h.resetMarks([hourly], x, T0, now).length, 0);
+  // An unused window reports a later reset time on every reading. None of them is a reset.
+  const unused = parts(item(Array.from({ length: 96 }, (_, i) => sample(T0 + i * STEP, 0, T0 + i * STEP + 5 * HOUR)), { state: { reset: null, level: "ok" } }));
+  assert.equal(h.resetMarks([unused], x, T0, now).length, 0);
   const wide = h.resetMarks([hourly], scale(T0, now, 72 * 30), T0, now);
   assert.equal(wide.length, 71);
   assert.ok(wide.every((mark) => mark.minor));
@@ -296,15 +341,15 @@ test("reset marks: early ones stay apart, dense ones thin out, shared ones merge
 test("the even-pace ramp is cut at the plot's edge instead of squeezed into it", () => {
   const reset = T0 + WEEK, now = T0 + 3 * DAY, from = now - DAY, to = now + DAY / 5;
   const entry = parts(item(run(from, 97, () => 40, reset), { state: { reset, level: "ok", line: h.paceLine(reset, WEEK, null) } }));
-  const { ramps } = h.paceRamps([entry], scale(from, to, 900), from, to, STEP);
+  const { ramps } = h.paceRamps([entry], scale(from, to, 900), from, to);
   assert.equal(ramps.length, 1);
   assert.deepEqual([ramps[0].start, ramps[0].end], [from, to]);
   near(ramps[0].from, (2 / 7) * 100);
   near(ramps[0].to, (3.2 / 7) * 100);
   // The limit most at risk gets the ramp.
   const risky = { ...entry, state: { ...entry.state, level: "over" } };
-  assert.equal(h.paceRamps([entry, risky], scale(from, to, 900), from, to, STEP).lead, risky);
-  assert.equal(h.paceRamps([{ ...entry, state: { ...entry.state, line: null } }], scale(from, to, 900), from, to, STEP), null);
+  assert.equal(h.paceRamps([entry, risky], scale(from, to, 900), from, to).lead, risky);
+  assert.equal(h.paceRamps([{ ...entry, state: { ...entry.state, line: null } }], scale(from, to, 900), from, to), null);
 });
 
 test("ticks sit on local hours, days and Mondays", () => {

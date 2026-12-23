@@ -1,0 +1,85 @@
+{
+  "about": "Cycle rules shared by splitLimitCycles (limits.go) and splitCycles (internal/managementasset/limits.js); both test suites run every case. Times are minutes, at most one sample per quarter hour; null is an unknown reset time. samples: [at, used, resets_at]. cycles, oldest first: [from, to, resets_at, ended, early, start, peak, last].",
+  "cases": [
+    {
+      "name": "running cycle", "now": 15,
+      "samples": [[0, 10, 60], [15, 12, 60]],
+      "cycles": [[0, 15, 60, false, false, 10, 12, 12]]
+    },
+    {
+      "name": "ends when the reset passes without a newer cycle", "now": 60,
+      "samples": [[0, 10, 60]],
+      "cycles": [[0, 0, 60, true, false, 10, 10, 10]]
+    },
+    {
+      "name": "normal reset", "now": 75,
+      "samples": [[30, 80, 60], [45, 87, 60], [60, 1, 10140], [75, 3, 10140]],
+      "cycles": [[30, 45, 60, true, false, 80, 87, 87], [60, 75, 10140, false, false, 1, 3, 3]]
+    },
+    {
+      "name": "reset time jitter and small drops stay in the cycle", "now": 45,
+      "samples": [[0, 40, 10140], [15, 41, 10150], [30, 36.5, 10139], [45, 42, 10141]],
+      "cycles": [[0, 45, 10141, false, false, 40, 42, 42]]
+    },
+    {
+      "name": "early reset keeps the reset time", "now": 45,
+      "samples": [[0, 85, 10140], [15, 87, 10140], [30, 21, 10140], [45, 22, 10140]],
+      "cycles": [[0, 15, 10140, true, false, 85, 87, 87], [30, 45, 10140, false, true, 21, 22, 22]]
+    },
+    {
+      "name": "a drop of exactly 5 points is a reset", "now": 15,
+      "samples": [[0, 5, 10140], [15, 0, 10140]],
+      "cycles": [[0, 0, 10140, true, false, 5, 5, 5], [15, 15, 10140, false, true, 0, 0, 0]]
+    },
+    {
+      "name": "a drop within 10 minutes of the reset is on time", "now": 75,
+      "samples": [[45, 87, 68], [60, 0, 68], [75, 1, 10140]],
+      "cycles": [[45, 45, 68, true, false, 87, 87, 87], [60, 75, 10140, false, false, 0, 1, 1]]
+    },
+    {
+      "name": "a drop more than 10 minutes before the reset is early", "now": 75,
+      "samples": [[45, 87, 72], [60, 0, 72], [75, 1, 10140]],
+      "cycles": [[45, 45, 72, true, false, 87, 87, 87], [60, 60, 72, true, true, 0, 0, 0], [75, 75, 10140, false, false, 1, 1, 1]]
+    },
+    {
+      "name": "a new reset time ahead of schedule is not an early reset", "now": 30,
+      "samples": [[0, 80, 10140], [15, 0, 10200], [30, 1, 10200]],
+      "cycles": [[0, 0, 10140, true, false, 80, 80, 80], [15, 30, 10200, false, false, 0, 1, 1]]
+    },
+    {
+      "name": "the old reset time is reported once more after a scheduled reset", "now": 75,
+      "samples": [[45, 87, 60], [60, 0, 60], [75, 1, 10140]],
+      "cycles": [[45, 45, 60, true, false, 87, 87, 87], [60, 75, 10140, false, false, 0, 1, 1]]
+    },
+    {
+      "name": "no reset time between uses", "now": 105,
+      "samples": [[45, 40, 60], [75, 0, null], [90, 0, null], [105, 2, 10140]],
+      "cycles": [[45, 45, 60, true, false, 40, 40, 40], [75, 105, 10140, false, false, 0, 2, 2]]
+    },
+    {
+      "name": "no reset time between uses after a cycle with little use", "now": 105,
+      "samples": [[45, 3, 60], [75, 0, null], [90, 0, null], [105, 2, 10140]],
+      "cycles": [[45, 45, 60, true, false, 3, 3, 3], [75, 105, 10140, false, false, 0, 2, 2]]
+    },
+    {
+      "name": "a reset time missing once during the cycle", "now": 45,
+      "samples": [[0, 10, 60], [15, 11, null], [30, 12, 60], [45, 13, null]],
+      "cycles": [[0, 45, 60, false, false, 10, 13, 13]]
+    },
+    {
+      "name": "a drop without any reset time is not early", "now": 30,
+      "samples": [[0, 50, null], [15, 10, null], [30, 12, null]],
+      "cycles": [[0, 0, null, true, false, 50, 50, 50], [15, 30, null, false, false, 10, 12, 12]]
+    },
+    {
+      "name": "unused window whose end slides is one cycle", "now": 330,
+      "samples": [[0, 0, 300], [15, 0, 315], [30, 0, 330], [45, 4, 330], [330, 0, 630]],
+      "cycles": [[0, 45, 330, true, false, 0, 4, 4], [330, 330, 630, false, false, 0, 0, 0]]
+    },
+    {
+      "name": "unused cycles still end at their reset", "now": 432000,
+      "samples": [[45, 0, 60], [60, 0, 10140]],
+      "cycles": [[45, 45, 60, true, false, 0, 0, 0], [60, 60, 10140, true, false, 0, 0, 0]]
+    }
+  ]
+}

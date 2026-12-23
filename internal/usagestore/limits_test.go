@@ -3,11 +3,14 @@ package usagestore_test
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/MoeForge/moego/json"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/usagestore"
 )
 
@@ -121,123 +124,49 @@ func TestRecordLimitsKeepsOneSamplePerQuarterAcrossReopen(t *testing.T) {
 }
 
 func TestLimitCycles(t *testing.T) {
-	reset := quarters(4)
-	next := reset.Add(7 * 24 * time.Hour)
-	later := t0.Add(300 * 24 * time.Hour)
-	type cycle struct {
-		resets            time.Time
-		ended, early      bool
-		from, to          int
-		start, peak, last float64
+	raw, err := os.ReadFile(filepath.Join("testdata", "limit_cycles.json"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, tc := range []struct {
-		name   string
-		points []limitPoint
-		now    time.Time
-		// want lists cycles newest first.
-		want []cycle
-	}{
-		{
-			name:   "running cycle",
-			points: []limitPoint{{quarters(0), 10, reset}, {quarters(1), 12, reset}},
-			now:    quarters(1),
-			want:   []cycle{{resets: reset, from: 0, to: 1, start: 10, peak: 12, last: 12}},
-		},
-		{
-			name:   "ends when the reset passes without a newer cycle",
-			points: []limitPoint{{quarters(0), 10, reset}},
-			now:    reset,
-			want:   []cycle{{resets: reset, ended: true, start: 10, peak: 10, last: 10}},
-		},
-		{
-			name:   "normal reset",
-			points: []limitPoint{{quarters(2), 80, reset}, {quarters(3), 87, reset}, {quarters(4), 1, next}, {quarters(5), 3, next}},
-			now:    quarters(5),
-			want: []cycle{
-				{resets: next, from: 4, to: 5, start: 1, peak: 3, last: 3},
-				{resets: reset, ended: true, from: 2, to: 3, start: 80, peak: 87, last: 87},
-			},
-		},
-		{
-			name: "reset time jitter and small drops stay in the cycle",
-			points: []limitPoint{
-				{quarters(0), 40, next}, {quarters(1), 41, next.Add(10 * time.Minute)},
-				{quarters(2), 36.5, next.Add(-3 * time.Second)}, {quarters(3), 42, next.Add(2 * time.Second)},
-			},
-			now:  quarters(3),
-			want: []cycle{{resets: next.Add(2 * time.Second), from: 0, to: 3, start: 40, peak: 42, last: 42}},
-		},
-		{
-			name:   "early reset keeps resets_at",
-			points: []limitPoint{{quarters(0), 85, next}, {quarters(1), 87, next}, {quarters(2), 21, next}, {quarters(3), 22, next}},
-			now:    quarters(3),
-			want: []cycle{
-				{resets: next, early: true, from: 2, to: 3, start: 21, peak: 22, last: 22},
-				{resets: next, ended: true, from: 0, to: 1, start: 85, peak: 87, last: 87},
-			},
-		},
-		{
-			name:   "a drop of exactly 5 points is a reset",
-			points: []limitPoint{{quarters(0), 5, next}, {quarters(1), 0, next}},
-			now:    quarters(1),
-			want: []cycle{
-				{resets: next, early: true, from: 1, to: 1},
-				{resets: next, ended: true, start: 5, peak: 5, last: 5},
-			},
-		},
-		{
-			name:   "upstream reports the old reset time just after a scheduled reset",
-			points: []limitPoint{{quarters(3), 87, reset}, {quarters(4), 0, reset}, {quarters(5), 1, next}},
-			now:    quarters(5),
-			want: []cycle{
-				{resets: next, from: 4, to: 5, start: 0, peak: 1, last: 1},
-				{resets: reset, ended: true, from: 3, to: 3, start: 87, peak: 87, last: 87},
-			},
-		},
-		{
-			name:   "window without a reset time between uses",
-			points: []limitPoint{{quarters(3), 40, reset}, {quarters(5), 0, time.Time{}}, {quarters(6), 0, time.Time{}}, {quarters(7), 2, next}},
-			now:    quarters(7),
-			want: []cycle{
-				{resets: next, from: 5, to: 7, start: 0, peak: 2, last: 2},
-				{resets: reset, ended: true, from: 3, to: 3, start: 40, peak: 40, last: 40},
-			},
-		},
-		{
-			name: "unused window whose end slides is one cycle",
-			points: []limitPoint{
-				{quarters(0), 0, quarters(20)}, {quarters(1), 0, quarters(21)}, {quarters(2), 0, quarters(22)},
-				{quarters(3), 4, quarters(22)}, {quarters(22), 0, quarters(42)},
-			},
-			now: quarters(22),
-			want: []cycle{
-				{resets: quarters(42), from: 22, to: 22},
-				{resets: quarters(22), ended: true, from: 0, to: 3, start: 0, peak: 4, last: 4},
-			},
-		},
-		{
-			name:   "unused cycles still end at their reset",
-			points: []limitPoint{{quarters(3), 0, reset}, {quarters(4), 0, next}},
-			now:    later,
-			want: []cycle{
-				{resets: next, ended: true, from: 4, to: 4},
-				{resets: reset, ended: true, from: 3, to: 3},
-			},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	var fixture struct {
+		Cases []struct {
+			Name    string
+			Now     int64
+			Samples [][3]*float64
+			Cycles  [][8]any
+		}
+	}
+	if err = json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	if len(fixture.Cases) == 0 {
+		t.Fatal("no cases")
+	}
+	minute := func(n float64) time.Time { return t0.Add(time.Duration(n) * time.Minute) }
+	unix := func(n any) int64 {
+		if n == nil {
+			return 0
+		}
+		return minute(n.(float64)).Unix()
+	}
+	for _, tc := range fixture.Cases {
+		t.Run(tc.Name, func(t *testing.T) {
 			clock := newClock(t0)
 			s, _ := openStore(t, usagestore.Options{Now: clock.Now})
-			recordLimits(t, s, tc.points...)
-			clock.Set(tc.now)
-			want := make([]usagestore.LimitCycle, 0, len(tc.want))
-			for _, c := range tc.want {
-				cycle := usagestore.LimitCycle{
-					Ended: c.ended, EarlyReset: c.early, ResetsAt: c.resets.Unix(),
-					ObservedFrom: quarters(c.from).Unix(), ObservedTo: quarters(c.to).Unix(),
-					StartPercent: c.start, PeakPercent: c.peak, LastPercent: c.last,
+			for _, sample := range tc.Samples {
+				point := limitPoint{at: minute(*sample[0]), percent: *sample[1]}
+				if sample[2] != nil {
+					point.resets = minute(*sample[2])
 				}
-				want = append(want, cycle)
+				recordLimits(t, s, point)
+			}
+			clock.Set(minute(float64(tc.Now)))
+			want := make([]usagestore.LimitCycle, 0, len(tc.Cycles))
+			for _, c := range slices.Backward(tc.Cycles) {
+				want = append(want, usagestore.LimitCycle{
+					ObservedFrom: unix(c[0]), ObservedTo: unix(c[1]), ResetsAt: unix(c[2]), Ended: c[3].(bool), EarlyReset: c[4].(bool),
+					StartPercent: c[5].(float64), PeakPercent: c[6].(float64), LastPercent: c[7].(float64),
+				})
 			}
 			if got := onlyWindow(t, queryLimits(t, s, t0, t0.Add(24*time.Hour))).Cycles; !reflect.DeepEqual(got, want) {
 				t.Fatalf("cycles = %+v\nwant     %+v", got, want)

@@ -13,7 +13,7 @@
   const DAY = 24 * HOUR;
   const WEEK = 7 * DAY;
   const RANGES = { "24h": DAY, "7d": WEEK, "30d": 30 * DAY, "90d": 90 * DAY };
-  // The server's rules for a new cycle: a later reset time, or a drop without one.
+  // Up to JITTER a reset time counts as unchanged; a fall by DROP points is a reset.
   const JITTER = 600;
   const DROP = 5;
   const MIN_READINGS = 4;
@@ -62,24 +62,34 @@
     return { interval, step: num(response?.step_seconds) || interval, first: finite(response?.first_sample_at), items };
   }
 
-  // Splits readings into limit cycles. `at` is when the cycle began and `before`
-  // the last percentage of the previous one; both are null for the first cycle.
-  function splitCycles(samples) {
-    const cycles = [];
-    let cycle = null, last = null;
+  // Splits readings into limit cycles by the rules of splitLimitCycles in
+  // internal/usagestore, whose testdata/limit_cycles.json both must pass. The
+  // server lists only the newest cycles, so `known` (newest first) settles those
+  // and the rules cover older readings. `at` is when a cycle began, null if that
+  // was before the readings, and `before` the last percentage of the previous one.
+  function splitCycles(samples, known = []) {
+    const cycles = [], settled = samples.length ? known.filter((entry) => entry.to >= samples[0].at).reverse() : [];
+    let cycle = null, stale = -Infinity;
+    const began = (at) => cycle && (cycle.reset != null && at >= cycle.reset ? Math.max(cycle.reset, cycle.to) : at);
     for (const sample of samples) {
-      const due = cycle?.reset ?? null;
-      const moved = due != null && sample.reset != null && sample.reset - due > JITTER;
-      const passed = due != null && sample.at >= due;
-      const dropped = !!last && last.used - sample.used >= DROP;
-      if (!cycle || moved || dropped || (passed && sample.reset == null)) {
-        const early = dropped && !moved && !passed && due != null;
-        cycle = { samples: [], reset: null, early, at: last && (passed ? Math.max(due, last.at) : sample.at), before: last && last.used };
+      if (settled.length && sample.at >= settled[0].from) break;
+      const due = cycle?.reset ?? null, onTime = due != null && sample.at >= due - JITTER;
+      const moved = due != null && sample.reset != null && sample.reset > due + JITTER, dropped = !!cycle && cycle.last - sample.used >= DROP;
+      // An unused window has no fixed end: its reset time slides along with every
+      // reading. After a reset it may also have none at all until the next use.
+      if (!cycle || (moved ? onTime || cycle.peak > 0 : dropped || (due != null && sample.at >= due && sample.reset == null))) {
+        cycle = { samples: [], reset: null, early: dropped && !moved && due != null && !onTime, at: began(sample.at), before: cycle && cycle.last, start: sample.used, peak: 0 };
+        // The old reset time can be reported once more just after the reset.
+        stale = onTime ? due + JITTER : -Infinity;
         cycles.push(cycle);
       }
       cycle.samples.push(sample);
-      cycle.reset = sample.reset ?? cycle.reset;
-      last = sample;
+      if (sample.reset != null && sample.reset > stale) cycle.reset = sample.reset;
+      Object.assign(cycle, { to: sample.at, last: sample.used, peak: Math.max(cycle.peak, sample.used) });
+    }
+    for (const { from, to, reset, early, start, peak, last } of settled) {
+      cycle = { samples: samples.filter((sample) => sample.at >= from && sample.at <= to), reset, early, at: began(from) ?? (early ? from : null), before: cycle && cycle.last, start, peak, to, last };
+      cycles.push(cycle);
     }
     return cycles;
   }
@@ -108,13 +118,13 @@
   const lookbackOf = (period) => clamp((period || WEEK) / 7, HOUR, WEEK);
 
   // Points burned over the last readings, counted across resets.
-  function burn(samples, lookback) {
+  function burn(samples, lookback, known) {
     if (!samples.length) return null;
     const end = samples.at(-1);
     let from = 0;
     while (from + 1 < samples.length && samples[from + 1].at <= end.at - lookback) from++;
     const recent = samples.slice(from);
-    const points = splitCycles(recent).reduce((sum, cycle, i) => {
+    const points = splitCycles(recent, known).filter((cycle) => cycle.samples.length).reduce((sum, cycle, i) => {
       const first = cycle.samples[0].used;
       // How far an early reset fell back is unknown, so only later use counts.
       return sum + cycle.samples.at(-1).used - first + (i && !cycle.early ? first : 0);
@@ -124,8 +134,8 @@
 
   // Extends the recent pace to the reset. The further away the reset is, the
   // more history it takes, up to one full lookback.
-  function forecast(samples, reset, period, interval) {
-    const lookback = lookbackOf(period), recent = burn(samples, lookback), end = samples.at(-1);
+  function forecast(samples, reset, period, interval, known) {
+    const lookback = lookbackOf(period), recent = burn(samples, lookback, known), end = samples.at(-1);
     if (!recent || reset == null || end.at >= reset) return null;
     const needed = Math.max(HOUR, Math.min(lookback, (reset - recent.first) / 3));
     if (recent.span < needed || recent.count < MIN_READINGS) {
@@ -136,8 +146,9 @@
   }
 
   // newest is the latest reading of the same account: a window that stopped
-  // appearing while the others go on is gone, not late.
-  function assess(item, now, interval, newest) {
+  // appearing while the others go on is gone, not late. An account can also just
+  // be failing for a while, so it is gone only a day behind anyNewest.
+  function assess(item, now, interval, newest, anyNewest = newest) {
     const { latest, samples, period, cycles } = item;
     if (!latest) return { level: "none" };
     const current = cycles.find((cycle) => !cycle.ended);
@@ -145,11 +156,12 @@
     const left = latest.reset == null ? null : latest.reset - now;
     const state = { used: latest.used, at: latest.at, reset: latest.reset, left, pace: pace && paceAt(pace, now), line: pace };
     if (newest - latest.at > 2 * interval) return { ...state, level: "gone", pace: null };
+    if (anyNewest - latest.at > DAY) return { ...state, level: "gone", login: true, pace: null };
     if (now - latest.at > 3 * interval) return { ...state, level: "stale" };
     if (left != null && left <= 0) return { ...state, level: "passed", pace: null };
     if (latest.used >= 100) return { ...state, level: "full" };
     if (left == null) return { ...state, level: "unscheduled" };
-    const next = forecast(samples.length ? samples : [latest], latest.reset, period, interval);
+    const next = forecast(samples.length ? samples : [latest], latest.reset, period, interval, cycles);
     const room = (100 - latest.used) / left;
     if (!next?.ready) return { ...state, room, readyAt: next?.readyAt ?? null, level: "collecting" };
     return { ...state, ...next, room, level: next.hitAt != null ? "over" : next.percent >= TIGHT ? "tight" : "ok" };
@@ -170,10 +182,12 @@
     return { rows: rows.reverse(), tokens: mean("tokens"), cost: mean("cost"), unpriced: [...new Set(rows.flatMap((row) => row.unpriced))] };
   }
 
-  // Adds the real bounds of each cycle and what the readings miss of it.
+  // Adds the real bounds of each cycle and what the readings miss of it. The
+  // server counts the unused time before a cycle's first use as part of it.
   function cycleBounds(item, interval) {
     return item.cycles.map((cycle, i) => {
-      const next = item.cycles[i - 1], start = cycle.early || cycle.reset == null || !item.period ? cycle.from : Math.min(cycle.from, cycle.reset - item.period);
+      const next = item.cycles[i - 1], due = cycle.early || cycle.reset == null || !item.period ? cycle.from : cycle.reset - item.period;
+      const start = cycle.peak > 0 && due - cycle.from > item.period / 20 ? due : Math.min(cycle.from, due);
       const end = cycle.ended ? Math.max(cycle.to, Math.min(cycle.reset ?? Infinity, next?.from ?? (cycle.reset == null ? cycle.to : Infinity))) : null;
       return {
         ...cycle, start, end, cutShort: !!next?.early,
@@ -244,7 +258,7 @@
   function resetMarks(items, x, from, now) {
     const marks = [];
     for (const item of items) {
-      const events = item.parts.filter((cycle) => cycle.at != null && cycle.at >= from).map((cycle) => ({ at: cycle.at, early: cycle.early, from: cycle.before, to: cycle.samples[0].used, item }));
+      const events = item.parts.filter((cycle) => cycle.at != null && cycle.at >= from).map((cycle) => ({ at: cycle.at, early: cycle.early, from: cycle.before, to: cycle.start, item }));
       const regular = events.filter((event) => !event.early);
       // Short windows reset so often that their marks would cover the plot.
       const gap = regular.length > 1 ? (x(regular.at(-1).at) - x(regular[0].at)) / (regular.length - 1) : Infinity;
@@ -263,14 +277,13 @@
   }
 
   // One even-pace ramp per cycle of the limit that matters most and is wide enough to read.
-  function paceRamps(items, x, from, to, step) {
+  function paceRamps(items, x, from, to) {
     const readable = items.filter((item) => item.state.line && x(Math.min(to, item.state.line.reset)) - x(Math.max(from, item.state.line.start)) >= 40);
     const rank = (item) => (RISK.includes(item.state.level) ? RISK.indexOf(item.state.level) : RISK.length);
     const [lead] = readable.sort((a, b) => rank(a) - rank(b) || (b.period || 0) - (a.period || 0));
     if (!lead) return null;
     const ramps = lead.parts.flatMap((cycle, i) => {
-      const last = i === lead.parts.length - 1, known = lead.cycles.find((entry) => entry.early && entry.from >= cycle.samples[0].at - step && entry.from <= cycle.samples.at(-1).at);
-      const line = last ? lead.state.line : paceLine(cycle.reset, lead.period, cycle.early ? { at: cycle.at, used: cycle.samples[0].used } : known ? { at: known.from, used: known.start } : null);
+      const last = i === lead.parts.length - 1, line = last ? lead.state.line : paceLine(cycle.reset, lead.period, cycle.early ? { at: cycle.at, used: cycle.start } : null);
       if (!line) return [];
       const start = Math.max(from, line.start), end = Math.min(to, line.reset, lead.parts[i + 1]?.at ?? Infinity);
       return end > start ? [{ start, end, from: paceAt(line, start), to: paceAt(line, end), current: last }] : [];
@@ -339,7 +352,7 @@
       s_over: "On this pace you reach 100% around {0}, {1} before the reset.", s_full: "Available again {0}.", s_fullOpen: "No reset time was reported.",
       s_collecting: "First forecast around {0}. Running out would take more than {1}.", s_short: "Too few readings before the reset for a forecast. Running out would take more than {0}.",
       s_unscheduled: "No reset time was reported, so there is no forecast.", s_passed: "The reset time has passed. The next reading shows the new cycle.",
-      s_stale: "The last reading is {0} old, so the forecast is paused.", s_gone: "Last reported {0}. The provider no longer sends this limit.", s_none: "This limit has no readings yet.",
+      s_stale: "The last reading is {0} old, so the forecast is paused.", s_gone: "Last reported {0}. The provider no longer sends this limit.", s_goneLogin: "Last read {0}. This login was removed or no longer answers.", s_none: "This limit has no readings yet.",
       h_ok: "On this pace nothing runs out before its reset.", h_tight: "On this pace {0} gets close: about {1} at the reset.", h_over: "On this pace {0} runs out around {1}, {2} before its reset.",
       h_full: "{0} is used up. It resets {1}.", h_fullOpen: "{0} is used up.", h_collecting: "Too early to say. The first forecast comes around {0}.", h_partly: "{0} is too early to call. Everything else lasts until its reset.",
       h_stale: "No fresh readings since {0}.", h_quiet: "No limit has a reset time right now.",
@@ -368,7 +381,7 @@
       s_over: "按此速度，约 {0} 达到 100%，比重置早 {1}。", s_full: "{0} 恢复可用。", s_fullOpen: "未上报重置时间。",
       s_collecting: "首次预测约在 {0}。超过{1} 才会用完。", s_short: "重置前读数不足，无法预测。超过{0} 才会用完。",
       s_unscheduled: "未上报重置时间，因此没有预测。", s_passed: "重置时间已过，下一次读数将显示新周期。",
-      s_stale: "最近一次读数在 {0}前，预测已暂停。", s_gone: "最后上报于 {0}，提供商已不再返回此限额。", s_none: "此限额还没有读数。",
+      s_stale: "最近一次读数在 {0}前，预测已暂停。", s_gone: "最后上报于 {0}，提供商已不再返回此限额。", s_goneLogin: "最后读取于 {0}，此登录已移除或不再响应。", s_none: "此限额还没有读数。",
       h_ok: "按此速度，所有限额都能用到重置。", h_tight: "按此速度，{0} 接近上限：重置时约 {1}。", h_over: "按此速度，{0} 约在 {1} 用完，比重置早 {2}。",
       h_full: "{0} 已用完，{1} 重置。", h_fullOpen: "{0} 已用完。", h_collecting: "现在下结论还太早，首次预测约在 {0}。", h_partly: "{0} 还无法判断，其余限额都能用到重置。",
       h_stale: "自 {0} 起没有新读数。", h_quiet: "目前没有限额带有重置时间。",
@@ -587,7 +600,10 @@
   function assessAll() {
     const newest = new Map();
     for (const { account, latest } of data.items) if (latest) newest.set(account, Math.max(newest.get(account) || 0, latest.at));
-    for (const item of data.items) item.state = assess(item, nowSeconds(), data.interval, newest.get(item.account));
+    for (const item of data.items) item.state = assess(item, nowSeconds(), data.interval, newest.get(item.account), Math.max(...newest.values()));
+    // Limits that are gone come last everywhere.
+    const gone = (item) => ["gone", "none"].includes(item.state.level);
+    data.items.sort((a, b) => gone(a) - gone(b));
   }
 
   // The one-line answer: the worst limit decides.
@@ -622,7 +638,7 @@
       case "full": return state.reset == null ? t("s_fullOpen") : t("s_full", when(state.reset));
       case "collecting": return state.readyAt != null && state.readyAt < state.reset ? t("s_collecting", when(ceilQuarter(state.readyAt)), limitRate(state)) : t("s_short", limitRate(state));
       case "stale": return t("s_stale", span(nowSeconds() - state.at));
-      case "gone": return t("s_gone", dayTime(state.at));
+      case "gone": return t(state.login ? "s_goneLogin" : "s_gone", dayTime(state.at));
       default: return t(`s_${state.level}`);
     }
   }
@@ -653,8 +669,7 @@
 
   function renderCards() {
     const fresh = !ui.cards.childElementCount;
-    const order = [...data.items].sort((a, b) => ["gone", "none"].includes(a.state.level) - ["gone", "none"].includes(b.state.level));
-    ui.cards.replaceChildren(...order.map((item) => {
+    ui.cards.replaceChildren(...data.items.map((item) => {
       const { state } = item, { level, used, left, room, rate } = state, slow = left > 36 * HOUR;
       const stat = (name, value) => el("div", {}, el("small", { text: name }), el("span", { text: value }));
       const counts = left != null && left > 0 && level !== "gone";
@@ -670,9 +685,11 @@
     }));
   }
 
+  const inView = (item) => item.samples.some((sample) => sample.at >= data.from);
+
   function renderChart() {
-    const items = data.items.filter((item) => item.latest && (item.samples.length || item.state.reset > data.now));
-    for (const item of items) item.parts = splitCycles(item.samples);
+    const items = data.items.filter((item) => inView(item) || (item.state.reset > data.now && item.state.level !== "gone"));
+    for (const item of items) item.parts = splitCycles(item.samples, item.cycles);
     ui.plot.hidden = view.table;
     ui.table.hidden = !view.table;
     ui.legend.hidden = view.table;
@@ -717,7 +734,7 @@
     reveal = false;
 
     if (end > now) back.append(svg("rect", { x: fx(x(now)), y: top, width: fx(right - x(now)), height: base - top, class: "cpa-l-future" }));
-    const ramp = paceRamps(active, x, begin, end, step);
+    const ramp = paceRamps(active, x, begin, end);
     for (const { start, end: stop, from: low, to: high } of ramp?.ramps || []) {
       const [x0, x1] = [x(start), x(stop)], [y0, y1] = [y(low), y(high)];
       back.append(svg("path", { d: areaPath([x0, x1], [y0, y1], [base, base]), class: "cpa-l-ramp" }), svg("path", { d: linePath([x0, x1], [y0, y1]), class: "cpa-l-rampline" }));
@@ -895,7 +912,7 @@
   }
 
   function renderTable() {
-    const { step, from } = data, cap = 1000, items = data.items.filter((item) => item.samples.length);
+    const { step, from } = data, cap = 1000, items = data.items.filter(inView);
     const maps = items.map((item) => new Map(item.samples.map((sample) => [floorTo(sample.at, step), sample])));
     const times = [...new Set(maps.flatMap((map) => [...map.keys()]))].filter((at) => at >= from).sort((a, b) => b - a);
     const head = [kit.t("time"), ...items.map((item) => item.name)];
@@ -940,7 +957,7 @@
           el("span", { class: "cpa-u-muted", text: row.end == null ? t("soFar") : t(row.earlyStop ? "unusedMost" : "unused", percentText(round(100 - row.peak, 1))) })),
         el("div", { class: "cpa-l-track" }, fill),
         models.length ? el("div", { class: "cpa-l-models", title: t(priced ? "byCost" : "byTokens") }, models.map((model, i) => el("span", {}, el("i", { "data-rank": model.model == null ? 3 : Math.min(i, 3) }),
-          el("span", { text: model.model == null ? t("otherModels") : model.model || kit.t("empty") }), el("b", { text: shareText(model.share) })))) : row.usage && muted(t("noTraffic")),
+          el("span", { text: model.model == null ? t("otherModels") : model.model || kit.t("empty") }), el("b", { text: shareText(model.share) })))) : row.usage && row.to > row.from && muted(t("noTraffic")),
         notes && muted(notes)), item.color);
     })));
     const usage = shown.map((row) => modelShares(row.usage)).filter((share) => share.rows.length);

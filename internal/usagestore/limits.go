@@ -316,6 +316,8 @@ func thinLimitSamples(samples []LimitSample, from, to int64, step time.Duration)
 }
 
 // splitLimitCycles splits one window's samples, oldest first, into its cycles, oldest first.
+// splitCycles in internal/managementasset/limits.js follows the same rules to place the reset
+// marks of its graph; testdata/limit_cycles.json holds the cases both must pass.
 func splitLimitCycles(samples []LimitSample, now int64) []LimitCycle {
 	var cycles []LimitCycle
 	// staleReset is the previous cycle's reset time plus jitter. The upstream can
@@ -332,6 +334,9 @@ func splitLimitCycles(samples []LimitSample, now int64) []LimitCycle {
 				// A window nobody has used yet has no fixed end: the upstream reports
 				// "now + length" on every fetch. That is still one idle cycle.
 				starts = due || current.PeakPercent > 0
+			case current.ResetsAt > 0 && sample.ResetsAt == 0 && sample.At >= current.ResetsAt:
+				// The upstream drops the reset time of a window that has not been used since its reset.
+				starts = true
 			case samples[i-1].UsedPercent-sample.UsedPercent >= limitResetDrop:
 				starts, early = true, current.ResetsAt > 0 && !due
 			}
