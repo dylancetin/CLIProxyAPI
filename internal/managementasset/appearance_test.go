@@ -18,10 +18,12 @@ func TestWithAppearance(t *testing.T) {
 			body := string(got)
 			bootstrap := strings.Index(body, `<script id="cpa-appearance">`)
 			usage := strings.Index(body, `<script id="cpa-usage">`)
+			limits := strings.Index(body, `<script id="cpa-limits">`)
 			keyNames := strings.Index(body, `<script id="cpa-api-key-names">`)
 			application := strings.Index(body, `<script type="module">`)
 			style := strings.Index(body, `<style id="cpa-appearance-style">`)
 			usageStyleAt := strings.Index(body, `<style id="cpa-usage-style">`)
+			limitsStyleAt := strings.Index(body, `<style id="cpa-limits-style">`)
 			releaseStyle := strings.Index(body, `<style>.sidebar`)
 			if bootstrap < 0 || bootstrap >= application {
 				t.Fatal("theme bootstrap must run before the application")
@@ -29,11 +31,17 @@ func TestWithAppearance(t *testing.T) {
 			if usage <= bootstrap || usage >= application {
 				t.Fatal("usage request hook must run after the theme bootstrap and before the application")
 			}
-			if keyNames <= usage || keyNames >= application {
+			if between := body[max(usage, 0):max(limits, usage, 0)]; limits <= usage || strings.Count(between, "<script") != 1 {
+				t.Fatal("the limits script must directly follow the usage script, which hands over its helpers")
+			}
+			if keyNames <= limits || keyNames >= application {
 				t.Fatal("API key name storage hook must run after the usage hook and before the application")
 			}
 			if usageStyleAt <= style {
 				t.Fatal("usage styles must follow the appearance styles")
+			}
+			if limitsStyleAt <= usageStyleAt {
+				t.Fatal("limits styles must follow the usage styles they build on")
 			}
 			if strings.Index(body, `<meta charset="utf-8">`) >= bootstrap {
 				t.Fatal("charset metadata must precede the appearance script")
@@ -44,7 +52,7 @@ func TestWithAppearance(t *testing.T) {
 			if !bytes.Equal(got, WithAppearance(got)) {
 				t.Fatal("appearance was applied more than once")
 			}
-			for _, id := range []string{`id="cpa-appearance"`, `id="cpa-usage"`, `id="cpa-api-key-names"`, `id="cpa-appearance-style"`, `id="cpa-usage-style"`} {
+			for _, id := range []string{`id="cpa-appearance"`, `id="cpa-usage"`, `id="cpa-limits"`, `id="cpa-api-key-names"`, `id="cpa-appearance-style"`, `id="cpa-usage-style"`, `id="cpa-limits-style"`} {
 				if count := strings.Count(body, id); count != 1 {
 					t.Fatalf("%s injected %d times", id, count)
 				}
@@ -91,9 +99,11 @@ func TestInlineAssetsCannotCloseTheirElement(t *testing.T) {
 	for name, asset := range map[string][]byte{
 		"appearance.js":    appearanceScript,
 		"usage.js":         usageScript,
+		"limits.js":        limitsScript,
 		"api-key-names.js": apiKeyNamesScript,
 		"appearance.css":   appearanceStyle,
 		"usage.css":        usageStyle,
+		"limits.css":       limitsStyle,
 	} {
 		lower := bytes.ToLower(asset)
 		for _, marker := range []string{"</script", "</style", "<script", "<!--"} {

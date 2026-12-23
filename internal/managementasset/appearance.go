@@ -20,12 +20,18 @@ var usageScript []byte
 //go:embed usage.css
 var usageStyle []byte
 
+//go:embed limits.js
+var limitsScript []byte
+
+//go:embed limits.css
+var limitsStyle []byte
+
 //go:embed api-key-names.js
 var apiKeyNamesScript []byte
 
-// WithAppearance injects the local appearance, the Usage page and server-side
-// API key names into compatible CPAMC releases and returns unknown or custom
-// panels untouched.
+// WithAppearance injects the local appearance, the Usage and Limits pages and
+// server-side API key names into compatible CPAMC releases and returns unknown
+// or custom panels untouched.
 func WithAppearance(page []byte) []byte {
 	if !bytes.Contains(page, []byte("cli-proxy-theme")) || bytes.Contains(page, []byte(`id="cpa-appearance"`)) {
 		return page
@@ -47,12 +53,16 @@ func WithAppearance(page []byte) []byte {
 		headStart = headEnd
 	}
 	var result bytes.Buffer
-	result.Grow(len(page) + len(appearanceScript) + len(appearanceStyle) + len(usageScript) + len(usageStyle) + len(apiKeyNamesScript) + 250)
+	result.Grow(len(page) + len(appearanceScript) + len(appearanceStyle) + len(usageScript) + len(usageStyle) +
+		len(limitsScript) + len(limitsStyle) + len(apiKeyNamesScript) + 350)
 	result.Write(page[:headStart])
 	result.WriteString(`<script id="cpa-appearance">`)
 	result.Write(appearanceScript)
 	result.WriteString(`</script><script id="cpa-usage">`)
 	result.Write(usageScript)
+	// The Limits page takes its helpers from the usage script right before it.
+	result.WriteString(`</script><script id="cpa-limits">`)
+	result.Write(limitsScript)
 	result.WriteString(`</script><script id="cpa-api-key-names">`)
 	result.Write(apiKeyNamesScript)
 	result.WriteString("</script>")
@@ -62,6 +72,8 @@ func WithAppearance(page []byte) []byte {
 	result.Write(appearanceStyle)
 	result.WriteString(`</style><style id="cpa-usage-style">`)
 	result.Write(usageStyle)
+	result.WriteString(`</style><style id="cpa-limits-style">`)
+	result.Write(limitsStyle)
 	result.WriteString("</style>")
 	result.Write(page[headEnd:])
 	return result.Bytes()
