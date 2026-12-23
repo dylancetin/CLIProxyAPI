@@ -316,10 +316,10 @@
 
   // What to request for a range, as [from, to]. The limits cover at least a week,
   // and thinned ones come with that week in full, so that the forecast does not
-  // change with the shown range.
+  // change with the shown range. The heatmap averages whole hours only.
   function loadSpans(range, now) {
     const length = RANGES[range], since = (span) => [floorTo(now - span, 900), Math.ceil(now)], hour = floorTo(now, HOUR);
-    return { limits: since(Math.max(length, WEEK)), recent: length > THINNED ? since(WEEK) : null, heat: [hour - (range === "90d" ? 12 : 4) * WEEK, hour + HOUR] };
+    return { limits: since(Math.max(length, WEEK)), recent: length > THINNED ? since(WEEK) : null, heat: [hour - (range === "90d" ? 12 : 4) * WEEK, hour] };
   }
 
   function sanitizeView(raw) {

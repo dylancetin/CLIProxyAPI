@@ -356,6 +356,17 @@ test("the heatmap averages by local weekday and hour from the first traffic on",
   assert.equal(h.heatBuckets([local], [5]).cells[6][23].sum, 5);
 });
 
+test("the heatmap leaves out the hour that is still running", () => {
+  const now = T0 + 10 * HOUR + 300, utc = (ms) => [(new Date(ms).getUTCDay() + 6) % 7, new Date(ms).getUTCHours()];
+  for (const [range, weeks] of [["7d", 4], ["90d", 12]]) {
+    const [from, to] = h.loadSpans(range, now).heat, buckets = Array.from({ length: (to - from) / HOUR }, (_, i) => (from + i * HOUR) * 1000);
+    assert.equal(to, T0 + 10 * HOUR);
+    // Every slot has the same number of whole hours, the current one included.
+    const { cells } = h.heatBuckets(buckets, buckets.map(() => 60), utc);
+    assert.ok(cells.flat().every((cell) => cell.hours === weeks && cell.mean === 60));
+  }
+});
+
 test("heat levels keep small hours visible next to a huge one", () => {
   assert.deepEqual([0, 1, 4, 16, 36, 64, 100].map((value) => h.heatLevel(value, 100)), [0, 1, 1, 2, 3, 4, 5]);
   assert.equal(h.heatLevel(5, 0), 0);
