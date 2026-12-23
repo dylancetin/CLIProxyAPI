@@ -83,7 +83,7 @@ type LimitWindow struct {
 	ID    string
 	Kind  string
 	Label string
-	// Latest is the newest stored sample, even outside the queried range.
+	// Latest is the last recorded sample, even outside the queried range.
 	Latest LimitSample
 	// Samples lie within the queried range, oldest first.
 	Samples []LimitSample
@@ -142,6 +142,8 @@ func (s *Store) SampledLimitAccounts(ctx context.Context, at time.Time) (map[str
 	return accounts, nil
 }
 
+// last_quarter follows every write, also back in time: a sample stored while the
+// clock was ahead must not stay the latest one after the clock is corrected.
 const upsertLimitWindowSQL = `INSERT INTO limit_windows (
     account_id, window_id, provider, account_label, auth_id, kind, label, last_quarter
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -151,7 +153,7 @@ ON CONFLICT (account_id, window_id) DO UPDATE SET
     auth_id = excluded.auth_id,
     kind = excluded.kind,
     label = excluded.label,
-    last_quarter = MAX(last_quarter, excluded.last_quarter)
+    last_quarter = excluded.last_quarter
 RETURNING id`
 
 // RecordLimits stores readings taken at at. A window keeps the first sample of each quarter.

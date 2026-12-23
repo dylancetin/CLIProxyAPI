@@ -290,6 +290,35 @@ func TestQueryLimitsGroupsAccountsAndSortsWindows(t *testing.T) {
 	}
 }
 
+func TestLatestLimitFollowsCorrectedClock(t *testing.T) {
+	const day = 96 // quarters
+	clock := newClock(t0)
+	s, path := openStore(t, usagestore.Options{HourlyRetention: 10 * 24 * time.Hour, Now: clock.Now})
+	// One sample was stored while the clock was a day ahead.
+	recordLimits(t, s, limitPoint{at: quarters(day), percent: 40}, limitPoint{at: quarters(1), percent: 21}, limitPoint{at: quarters(2), percent: 22})
+	want := usagestore.LimitSample{At: quarters(2).Unix(), UsedPercent: 22}
+	if got := onlyWindow(t, queryLimits(t, s, t0, quarters(4))).Latest; got != want {
+		t.Fatalf("latest = %+v, want %+v from after the correction", got, want)
+	}
+
+	// The window outlives its last recorded sample while the one from the wrong
+	// clock is retained; a sample without its window could end up in a new one.
+	// The sweep keeps an hour more than the retention.
+	db := openRaw(t, path)
+	for _, tc := range []struct {
+		quarter int
+		rows    int64
+	}{{10*day + 8, 1}, {11*day + 8, 0}} {
+		clock.Set(quarters(tc.quarter))
+		if err := s.Sweep(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if samples, windows := countRows(t, db, "limit_samples"), countRows(t, db, "limit_windows"); samples != tc.rows || windows != tc.rows {
+			t.Fatalf("after %d quarters: %d samples, %d windows; want %d of each", tc.quarter, samples, windows, tc.rows)
+		}
+	}
+}
+
 func TestSweepRemovesOldLimits(t *testing.T) {
 	clock := newClock(t0)
 	s, path := openStore(t, usagestore.Options{HourlyRetention: 10 * 24 * time.Hour, Now: clock.Now})

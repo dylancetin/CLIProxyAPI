@@ -262,7 +262,10 @@ func (s *Store) Sweep(ctx context.Context) error {
 		if _, err := s.writeDB.ExecContext(ctx, `DELETE FROM limit_samples WHERE quarter_start <= ?`, cutoff); err != nil {
 			return fmt.Errorf("usagestore: sweep limit samples: %w", err)
 		}
-		if _, err := s.writeDB.ExecContext(ctx, `DELETE FROM limit_windows WHERE last_quarter <= ?`, cutoff); err != nil {
+		// A sample stored while the clock was ahead can outlast last_quarter. Its
+		// window stays too, because SQLite could give the row ID to another window.
+		if _, err := s.writeDB.ExecContext(ctx, `DELETE FROM limit_windows WHERE last_quarter <= ?
+			AND NOT EXISTS (SELECT 1 FROM limit_samples WHERE window_ref = limit_windows.id)`, cutoff); err != nil {
 			return fmt.Errorf("usagestore: sweep limit windows: %w", err)
 		}
 	}

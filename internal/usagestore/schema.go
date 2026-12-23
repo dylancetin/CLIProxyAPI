@@ -89,7 +89,7 @@ CREATE TABLE IF NOT EXISTS limit_windows (
     auth_id TEXT NOT NULL,                -- usage_events.account; the limits endpoint never returns it
     kind TEXT NOT NULL,
     label TEXT NOT NULL,
-    last_quarter INTEGER NOT NULL,        -- quarter_start of the newest sample
+    last_quarter INTEGER NOT NULL,        -- quarter_start of the last recorded sample
     UNIQUE (account_id, window_id)
 );
 
