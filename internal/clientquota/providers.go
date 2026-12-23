@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -29,6 +30,11 @@ const (
 
 	// maxScopedNameRunes caps the model display name used in scoped labels.
 	maxScopedNameRunes = 64
+
+	// scopedWindowKind is the upstream kind of a weekly limit on one model. Its
+	// window ID appends ":" and the model name slug, or "#" and a position when
+	// the name has no ID-safe characters.
+	scopedWindowKind = "weekly_scoped"
 )
 
 // getUsage performs one upstream usage GET and returns the body of a 2xx response.
@@ -109,7 +115,7 @@ func parseClaudeUsage(body []byte) []Window {
 		if len(windows) >= maxWindowsPerAccount {
 			break
 		}
-		if !strings.EqualFold(strings.TrimSpace(limit.Get("kind").String()), "weekly_scoped") {
+		if !strings.EqualFold(strings.TrimSpace(limit.Get("kind").String()), scopedWindowKind) {
 			continue
 		}
 		name := truncateRunes(limit.Get("scope.model.display_name").String(), maxScopedNameRunes)
@@ -119,9 +125,9 @@ func parseClaudeUsage(body []byte) []Window {
 		}
 		// Names with no ID-safe characters get a positional ID; the "#" keeps
 		// it apart from every slug-based ID.
-		id := "weekly_scoped:" + slug(name)
-		if id == "weekly_scoped:" {
-			id = "weekly_scoped#" + strconv.Itoa(i)
+		id := scopedWindowKind + ":" + slug(name)
+		if id == scopedWindowKind+":" {
+			id = scopedWindowKind + "#" + strconv.Itoa(i)
 		}
 		if _, dup := seen[id]; dup {
 			continue
@@ -136,6 +142,37 @@ func parseClaudeUsage(body []byte) []Window {
 		})
 	}
 	return windows
+}
+
+// WindowModels returns a filter for the models whose traffic counts towards the
+// window with this ID. ok is false for a model-scoped window whose ID does not
+// tell the model.
+func WindowModels(windowID string) (counts func(model string) bool, ok bool) {
+	name, scoped := strings.CutPrefix(windowID, scopedWindowKind)
+	if !scoped {
+		return func(string) bool { return true }, true
+	}
+	want := nameTokens(name)
+	if !strings.HasPrefix(name, ":") || len(want) == 0 {
+		return nil, false
+	}
+	return func(model string) bool {
+		// "fable-5.2" counts claude-fable-5-2 and claude-fable-5.2, not claude-fable-5-1.
+		have := nameTokens(model)
+		for i := 0; i+len(want) <= len(have); i++ {
+			if slices.Equal(have[i:i+len(want)], want) {
+				return true
+			}
+		}
+		return false
+	}, true
+}
+
+// nameTokens splits a model name into its lowercase alphanumeric parts.
+func nameTokens(name string) []string {
+	return strings.FieldsFunc(strings.ToLower(name), func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < '0' || r > '9')
+	})
 }
 
 // fetchCodex reads GET /backend-api/wham/usage for a Codex OAuth credential.

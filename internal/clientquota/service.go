@@ -2,6 +2,7 @@
 // subscription quota windows of the Claude and Codex OAuth credentials, in the
 // format T3 Code's HTTP quota sources poll. It is authenticated with a normal
 // client API key, so the output never carries emails, account IDs or tokens.
+// The same fetches feed the limits history that StartSampler records.
 package clientquota
 
 import (
@@ -20,6 +21,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/usagestore"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/sync/singleflight"
@@ -93,6 +95,16 @@ type lastGood struct {
 	at      time.Time
 }
 
+// snapshot is one refresh of every account.
+type snapshot struct {
+	// body is the encoded /v1/quota response.
+	body []byte
+	at   time.Time
+	// readings holds only the accounts whose upstream fetch succeeded, never
+	// last good fallbacks.
+	readings []usagestore.LimitReading
+}
+
 // Service computes and caches the /v1/quota response.
 type Service struct {
 	config func() *config.Config
@@ -100,6 +112,7 @@ type Service struct {
 
 	// Overridable in tests.
 	now            func() time.Time
+	after          func(time.Duration) <-chan time.Time
 	claudeUsageURL string
 	codexUsageURL  string
 	// refreshContext returns the context bounding one refresh. It is detached
@@ -110,8 +123,7 @@ type Service struct {
 	group singleflight.Group
 
 	mu       sync.Mutex
-	cached   []byte
-	cachedAt time.Time
+	cached   *snapshot
 	lastGood map[string]lastGood
 }
 
@@ -121,6 +133,7 @@ func NewService(cfg func() *config.Config, auths func() []*coreauth.Auth) *Servi
 		config:         cfg,
 		auths:          auths,
 		now:            time.Now,
+		after:          time.After,
 		claudeUsageURL: defaultClaudeUsageURL,
 		codexUsageURL:  defaultCodexUsageURL,
 		refreshContext: func() (context.Context, context.CancelFunc) {
@@ -147,41 +160,41 @@ func (s *Service) Handle(c *gin.Context) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "missing or invalid API key"})
 		return
 	}
-	body, err := s.snapshot(cfg)
+	snap, err := s.snapshot(cfg)
 	if err != nil {
 		log.WithError(err).Warn("quota endpoint: failed to build response")
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "quota unavailable"})
 		return
 	}
 	c.Header("Cache-Control", "no-store")
-	c.Data(http.StatusOK, "application/json; charset=utf-8", body)
+	c.Data(http.StatusOK, "application/json; charset=utf-8", snap.body)
 }
 
-// snapshot returns the cached response when fresh, otherwise refreshes it.
+// snapshot returns the cached refresh when fresh, otherwise runs a new one.
 // Concurrent refreshes collapse into one.
-func (s *Service) snapshot(cfg *config.Config) ([]byte, error) {
-	if body, ok := s.fresh(); ok {
-		return body, nil
+func (s *Service) snapshot(cfg *config.Config) (*snapshot, error) {
+	if snap, ok := s.fresh(); ok {
+		return snap, nil
 	}
 	out, err, _ := s.group.Do("quota", func() (any, error) {
-		if body, ok := s.fresh(); ok {
-			return body, nil
+		if snap, ok := s.fresh(); ok {
+			return snap, nil
 		}
-		resp := s.refresh(cfg)
+		resp, readings := s.refresh(cfg)
 		body, errMarshal := json.Marshal(resp)
 		if errMarshal != nil {
 			return nil, errMarshal
 		}
+		snap := &snapshot{body: body, at: s.now(), readings: readings}
 		s.mu.Lock()
-		s.cached = body
-		s.cachedAt = s.now()
+		s.cached = snap
 		s.mu.Unlock()
-		return body, nil
+		return snap, nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	return out.([]byte), nil
+	return out.(*snapshot), nil
 }
 
 // authenticated reports whether the access middleware set a client principal.
@@ -194,13 +207,13 @@ func authenticated(c *gin.Context) bool {
 	return ok && strings.TrimSpace(principal) != ""
 }
 
-func (s *Service) fresh() ([]byte, bool) {
+func (s *Service) fresh() (*snapshot, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.cached == nil {
 		return nil, false
 	}
-	age := s.now().Sub(s.cachedAt)
+	age := s.now().Sub(s.cached.at)
 	if age < 0 || age >= cacheTTL {
 		return nil, false
 	}
@@ -261,8 +274,9 @@ func publicAccountID(provider string, auth *coreauth.Auth) string {
 
 // refresh fetches every eligible account concurrently and builds the response.
 // The whole refresh shares one deadline; accounts still pending when it expires
-// count as failed and fall back to their last good windows.
-func (s *Service) refresh(cfg *config.Config) Response {
+// count as failed and fall back to their last good windows. The readings cover
+// only the accounts that did not fail.
+func (s *Service) refresh(cfg *config.Config) (Response, []usagestore.LimitReading) {
 	auths := s.eligibleAuths()
 	results := s.fetchAll(cfg, auths)
 
@@ -307,7 +321,14 @@ func (s *Service) refresh(cfg *config.Config) Response {
 	}
 	s.mu.Unlock()
 	disambiguateLabels(resp.Accounts)
-	return resp
+
+	var readings []usagestore.LimitReading
+	for i, qa := range auths {
+		if results[i].err == nil {
+			readings = append(readings, limitReading(qa, resp.Accounts[i].Label, results[i].windows))
+		}
+	}
+	return resp, readings
 }
 
 type indexedResult struct {

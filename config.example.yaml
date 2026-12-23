@@ -1505,6 +1505,8 @@ observability:
     redis-usage-queue-retention-seconds: 60
 
     # The SQLite usage tracker records every upstream attempt for the management usage charts.
+    # It also samples the used percentage of every Claude and Codex subscription limit each 15 minutes
+    # for the limits history, whether or not the client quota endpoint is enabled.
     # It works independently of usage-statistics-enabled. Home mode always turns it off.
     tracker:
       enabled: true
@@ -1512,6 +1514,7 @@ observability:
       # With PGSTORE, OBJECTSTORE, or GITSTORE, an empty value uses usage/usage.sqlite beside the store's local directory.
       sqlite-path: ""
       # Days to keep per-attempt rows and hourly rollups. 0 keeps them forever.
+      # Limit samples are kept as long as hourly rollups.
       raw-retention-days: 30
       hourly-retention-days: 400
       # Optional USD prices per 1,000,000 tokens, keyed by model id or "default".

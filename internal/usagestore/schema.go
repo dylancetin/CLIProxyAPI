@@ -10,6 +10,8 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
+// schemaVersion stays 1 while changes only add tables: an older binary refuses
+// any other version but ignores tables it does not know.
 const schemaVersion = 1
 
 const schemaSQL = `
@@ -77,6 +79,28 @@ CREATE TABLE IF NOT EXISTS usage_hourly (
     ttft_count INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (hour_start, provider, model, requested_model, account, api_key_hash, reasoning_effort, service_tier, stream)
 );
+
+CREATE TABLE IF NOT EXISTS limit_windows (
+    id INTEGER PRIMARY KEY,
+    account_id TEXT NOT NULL,             -- public account ID
+    window_id TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    account_label TEXT NOT NULL,
+    auth_id TEXT NOT NULL,                -- usage_events.account; the limits endpoint never returns it
+    kind TEXT NOT NULL,
+    label TEXT NOT NULL,
+    last_quarter INTEGER NOT NULL,        -- quarter_start of the newest sample
+    UNIQUE (account_id, window_id)
+);
+
+CREATE TABLE IF NOT EXISTS limit_samples (
+    quarter_start INTEGER NOT NULL,       -- unix seconds, floor to 15 minutes
+    window_ref INTEGER NOT NULL,          -- limit_windows.id
+    at INTEGER NOT NULL,                  -- unix seconds
+    used_percent REAL NOT NULL,
+    resets_at INTEGER NOT NULL DEFAULT 0, -- unix seconds, 0 = unknown
+    PRIMARY KEY (quarter_start, window_ref)
+) WITHOUT ROWID;
 `
 
 // migrate creates the schema and records its version. It refuses databases

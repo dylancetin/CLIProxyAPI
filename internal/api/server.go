@@ -97,7 +97,8 @@ type Server struct {
 	// webTools serves /v1/tools (web search and page fetch for approved apps).
 	webTools *webtools.Service
 
-	// clientQuota serves /v1/quota (quota windows for client-key HTTP quota sources).
+	// clientQuota serves /v1/quota (quota windows for client-key HTTP quota sources)
+	// and samples the same windows into the usage tracker's store.
 	clientQuota *clientquota.Service
 
 	// usageTracker owns the optional SQLite usage store and its plugin registration.

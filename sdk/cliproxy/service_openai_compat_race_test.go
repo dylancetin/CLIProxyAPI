@@ -37,7 +37,8 @@ func TestPutOpenAICompatConcurrentWithAuthFieldsPatch_Issue6559(t *testing.T) {
 	}
 
 	configPath := filepath.Join(authDir, "config.yaml")
-	initialYAML := fmt.Sprintf("port: 8317\nauth-dir: %q\nremote-management:\n  allow-remote: true\n  secret-key: %q\n", filepath.ToSlash(authDir), string(hashedSecret))
+	// The usage tracker would sample the limits of the Codex credential from the real upstream.
+	initialYAML := fmt.Sprintf("port: 8317\nauth-dir: %q\nusage-tracker:\n  enabled: false\nremote-management:\n  allow-remote: true\n  secret-key: %q\n", filepath.ToSlash(authDir), string(hashedSecret))
 	if errWrite := os.WriteFile(configPath, []byte(initialYAML), 0o600); errWrite != nil {
 		t.Fatalf("write config file: %v", errWrite)
 	}
@@ -106,8 +107,6 @@ func TestPutOpenAICompatConcurrentWithAuthFieldsPatch_Issue6559(t *testing.T) {
 		t.Fatal("NewServer() returned nil")
 	}
 	service.server = server
-	// Reloads open the usage tracker in the temp dir; close it like Shutdown does.
-	t.Cleanup(server.CloseUsageTracker)
 	handler := server.Handler()
 	service.coreManager.RegisterExecutor(&syncTestExecutor{})
 

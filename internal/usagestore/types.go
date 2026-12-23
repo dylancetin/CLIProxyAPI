@@ -129,7 +129,7 @@ type Options struct {
 	Path string
 	// RawRetention bounds usage_events age; 0 keeps rows forever.
 	RawRetention time.Duration
-	// HourlyRetention bounds usage_hourly age; 0 keeps rows forever.
+	// HourlyRetention bounds usage_hourly and limit sample age; 0 keeps rows forever.
 	HourlyRetention time.Duration
 	// Now overrides the clock; nil uses time.Now.
 	Now func() time.Time

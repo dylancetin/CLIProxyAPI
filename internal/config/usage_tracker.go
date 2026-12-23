@@ -13,14 +13,14 @@ const (
 
 // UsageTrackerConfig controls the SQLite usage tracker.
 type UsageTrackerConfig struct {
-	// Enabled records every upstream attempt into the SQLite store.
+	// Enabled records every upstream attempt and the subscription limit samples into the SQLite store.
 	Enabled bool `yaml:"enabled" json:"enabled"`
 	// SQLitePath is the database file; empty uses <auth-dir>/usage.sqlite, or
 	// usage/usage.sqlite beside the local mirror of a remote token store.
 	SQLitePath string `yaml:"sqlite-path" json:"sqlite-path"`
 	// RawRetentionDays bounds per-attempt rows; 0 keeps them forever.
 	RawRetentionDays int `yaml:"raw-retention-days" json:"raw-retention-days"`
-	// HourlyRetentionDays bounds hourly rollups; 0 keeps them forever.
+	// HourlyRetentionDays bounds hourly rollups and limit samples; 0 keeps them forever.
 	HourlyRetentionDays int `yaml:"hourly-retention-days" json:"hourly-retention-days"`
 	// Prices maps a model id or "default" to USD per 1,000,000 tokens.
 	Prices map[string]pricing.ModelPrice `yaml:"prices" json:"prices"`

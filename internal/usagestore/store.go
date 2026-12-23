@@ -259,6 +259,12 @@ func (s *Store) Sweep(ctx context.Context) error {
 		if _, err := s.writeDB.ExecContext(ctx, `DELETE FROM usage_hourly WHERE hour_start <= ?`, cutoff); err != nil {
 			return fmt.Errorf("usagestore: sweep hourly: %w", err)
 		}
+		if _, err := s.writeDB.ExecContext(ctx, `DELETE FROM limit_samples WHERE quarter_start <= ?`, cutoff); err != nil {
+			return fmt.Errorf("usagestore: sweep limit samples: %w", err)
+		}
+		if _, err := s.writeDB.ExecContext(ctx, `DELETE FROM limit_windows WHERE last_quarter <= ?`, cutoff); err != nil {
+			return fmt.Errorf("usagestore: sweep limit windows: %w", err)
+		}
 	}
 	return nil
 }

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/clientquota"
 	proxyconfig "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/store"
@@ -228,6 +229,64 @@ func TestUsageTrackerReloadLifecycle(t *testing.T) {
 	if len(*calls) != 2 {
 		t.Fatal("reload reopened the tracker after close")
 	}
+}
+
+// The limits sampler follows the tracker and lets go of the store before it closes.
+func TestUsageTrackerRunsLimitSampler(t *testing.T) {
+	var started []*usagestore.Store
+	stopped := 0
+	previous := startLimitSampler
+	startLimitSampler = func(svc *clientquota.Service, store *usagestore.Store) func() {
+		if svc == nil {
+			t.Error("sampler started without the quota service")
+		}
+		started = append(started, store)
+		return func() {
+			stopped++
+			if _, errHas := store.HasLimitSamples(context.Background(), time.Now()); errHas != nil {
+				t.Errorf("store unusable while the sampler stops: %v", errHas)
+			}
+		}
+	}
+	t.Cleanup(func() { startLimitSampler = previous })
+	expect := func(step string, wantStarted, wantStopped int) {
+		t.Helper()
+		if len(started) != wantStarted || stopped != wantStopped {
+			t.Fatalf("%s: sampler started %d and stopped %d times, want %d and %d", step, len(started), stopped, wantStarted, wantStopped)
+		}
+	}
+
+	server := newTestServer(t)
+	server.StartUsageTracker(context.Background())
+	expect("tracker disabled", 0, 0)
+
+	cfg := trackerConfig(server)
+	server.UpdateClients(&cfg)
+	expect("enable", 1, 0)
+	if started[0] != server.mgmt.UsageStore() {
+		t.Fatal("sampler writes to another store than the tracker")
+	}
+	cfg.UsageTracker.HourlyRetentionDays = 7
+	server.UpdateClients(&cfg)
+	expect("unrelated reload", 1, 0)
+
+	cfg.UsageTracker.Enabled = false
+	server.UpdateClients(&cfg)
+	server.UpdateClients(&cfg)
+	expect("disable", 1, 1)
+
+	cfg.UsageTracker.Enabled = true
+	server.UpdateClients(&cfg)
+	expect("re-enable", 2, 1)
+	cfg.Home.Enabled = true
+	server.UpdateClients(&cfg)
+	expect("home mode", 2, 2)
+
+	cfg.Home.Enabled = false
+	server.UpdateClients(&cfg)
+	server.CloseUsageTracker()
+	server.CloseUsageTracker()
+	expect("close", 3, 3)
 }
 
 // formattedLogLine renders the first entry whose message contains fragment

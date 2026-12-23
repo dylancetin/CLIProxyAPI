@@ -31,14 +31,20 @@ type ModelPrice struct {
 // Prices maps a model id to its price, with DefaultKey as the fallback entry.
 type Prices map[string]ModelPrice
 
-// Cost returns the estimated USD cost of t for model, or 0 without a price; it
-// prices reasoning at the Output rate and skips unclassified tokens, whose
-// input/output split is unknown.
-func (p Prices) Cost(model string, t Tokens) float64 {
+// Lookup returns the price that applies to model: its own entry, else the default one.
+func (p Prices) Lookup(model string) (ModelPrice, bool) {
 	price, ok := p[model]
 	if !ok {
 		price, ok = p[DefaultKey]
 	}
+	return price, ok
+}
+
+// Cost returns the estimated USD cost of t for model, or 0 without a price; it
+// prices reasoning at the Output rate and skips unclassified tokens, whose
+// input/output split is unknown.
+func (p Prices) Cost(model string, t Tokens) float64 {
+	price, ok := p.Lookup(model)
 	if !ok {
 		return 0
 	}

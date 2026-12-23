@@ -12,6 +12,7 @@ import (
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/access"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/cache"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/clientquota"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/githubauth"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/logging"
@@ -283,13 +284,18 @@ func (s *Server) SetWebsocketAuthChangeHandler(fn func(bool, bool)) {
 
 const usageTrackerPluginName = "sqlite-usage"
 
-// openUsageStore is replaced in tests.
-var openUsageStore = usagestore.Open
+// openUsageStore and startLimitSampler are replaced in tests.
+var (
+	openUsageStore    = usagestore.Open
+	startLimitSampler = (*clientquota.Service).StartSampler
+)
 
 type usageTrackerRuntime struct {
-	mu         sync.Mutex
-	plugin     *switchableUsagePlugin
-	store      *usagestore.Store
+	mu     sync.Mutex
+	plugin *switchableUsagePlugin
+	store  *usagestore.Store
+	// stopLimits stops the limits sampler that writes to store; nil without a store.
+	stopLimits func()
 	path       string
 	raw        time.Duration
 	hourly     time.Duration
@@ -455,6 +461,9 @@ func (s *Server) syncUsageTracker(ctx context.Context, cfg *config.Config) {
 	if s.mgmt != nil {
 		s.mgmt.SetUsageStore(store)
 	}
+	if s.clientQuota != nil {
+		t.stopLimits = startLimitSampler(s.clientQuota, store)
+	}
 	log.WithField("path", path).Infof("usage tracker enabled: %s", path)
 }
 
@@ -466,6 +475,10 @@ func (s *Server) closeUsageStoreLocked() {
 	t.plugin.setTarget(nil)
 	if s.mgmt != nil {
 		s.mgmt.SetUsageStore(nil)
+	}
+	if t.stopLimits != nil {
+		t.stopLimits()
+		t.stopLimits = nil
 	}
 	if errClose := t.store.Close(); errClose != nil {
 		log.WithError(errClose).Warn("failed to close usage tracker store")
