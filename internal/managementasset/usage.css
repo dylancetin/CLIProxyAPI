@@ -25,8 +25,8 @@
 
 /* The host content must stay rendered. The panel stops running animations through
    Animation.commitStyles(), which throws inside display:none and crashes React. */
-html[data-cpa-page="usage"] .main-content { position: relative; }
-html[data-cpa-page="usage"] .main-content > :not([data-cpa-page-root]) {
+html[data-cpa-page] .main-content { position: relative; }
+html[data-cpa-page] .main-content > :not([data-cpa-page-root]) {
   position: absolute !important;
   inset: 0 !important;
   overflow: hidden !important;

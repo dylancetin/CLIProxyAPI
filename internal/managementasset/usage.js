@@ -502,8 +502,9 @@
     },
   };
 
-  const translate = (lang, key, ...args) => ((STRINGS[lang] || STRINGS.en)[key] ?? STRINGS.en[key] ?? key)
+  const translator = (strings) => (lang, key, ...args) => ((strings[lang] || strings.en)[key] ?? strings.en[key] ?? key)
     .replace(/\{(\d)\}/g, (_, i) => args[i] ?? "");
+  const translate = translator(STRINGS);
 
   // Same lookup as the server: an exact entry, else the "default" entry.
   const isPriced = (prices, model) => Object.hasOwn(prices, model) || Object.hasOwn(prices, "default");
@@ -520,14 +521,15 @@
     return Object.keys(prices).length ? "" : tr("noPrices");
   }
 
+  const helpers = {
+    compact, duration, usd, formatValue, parseTime, bucketRange, utcOffsetLabel, tickIndexes, linearScale, logScale,
+    niceTicks, logTicks, linePath, areaPath, barPath, stack, densify, foldSeries, seriesId, hashKey, assignColors,
+    slotStyle, csvCell, buildCSV, parseHash, buildHash, decodeStored, decodeAuth, sha256Hex, matchKeyNames, managementBase, baseFromUrl, keyFromHeader,
+    sanitizeView, translate, translator, isPriced, unpricedLabel, costSub, num, round, clamp, fx, floorTo, METRICS, SLOTS, MEMORY,
+  };
   const harness = globalThis.__cpaUsageHarness;
   if (harness && typeof harness === "object") {
-    Object.assign(harness, {
-      compact, duration, usd, formatValue, parseTime, bucketRange, utcOffsetLabel, tickIndexes, linearScale, logScale,
-      niceTicks, logTicks, linePath, areaPath, barPath, stack, densify, foldSeries, seriesId, hashKey, assignColors,
-      slotStyle, csvCell, buildCSV, parseHash, buildHash, decodeStored, decodeAuth, sha256Hex, matchKeyNames, managementBase, baseFromUrl, keyFromHeader,
-      sanitizeView, translate, isPriced, unpricedLabel, costSub, METRICS, SLOTS, MEMORY,
-    });
+    Object.assign(harness, helpers);
     return;
   }
 
@@ -579,7 +581,15 @@
   let view = sanitizeView(readStored());
   let page = null, ui = null, data = null, error = null, loading = false, prices, priceRows = [];
   let loadSeq = 0, lastAttempt = 0, controller = null, autoTimer = 0, resizer = null;
-  let pendingNav = 0, hostPath = "/dashboard", hoverIndex = -1;
+  let pendingNav = null, hostPath = "/dashboard", hoverIndex = -1;
+
+  // Every injected page shares one sidebar, router and observer. The order here
+  // is the order in the sidebar; shown is the page that is mounted right now.
+  const pages = [{
+    id: "usage", icon: "M4 20h16M7 16v-4M12 16V7M17 16v-7", label: () => t("nav"), mount, unmount,
+    retry: () => page && error && error.kind !== "disabled" && load(),
+  }];
+  let shown = null;
 
   function readStored() {
     try { return JSON.parse(localStorage.getItem("cpa-usage-view")); } catch { return null; }
@@ -1180,10 +1190,14 @@
     const rows = [["bucket_start_utc", ...series.map((entry) => entry.label), ...(totals ? ["total"] : [])],
       ...data.series.buckets.map((at, i) => [new Date(at).toISOString(),
         ...[...series.map((entry) => entry.values[i]), ...(totals ? [totals[i]] : [])].map((value) => (value == null ? "" : round(value, digits)))])];
-    const url = URL.createObjectURL(new Blob([`\ufeff${buildCSV(rows)}`], { type: "text/csv;charset=utf-8" }));
     const stamp = new Date(data.series.buckets[0] || Date.now()).toISOString().slice(0, 13).replace(/[-:T]/g, "");
-    const link = el("a", { href: url, download: `cpa-usage-${view.metric}-${data.group.join("-") || "total"}-${stamp}.csv`, hidden: true });
-    page.append(link);
+    saveCSV(page, `cpa-usage-${view.metric}-${data.group.join("-") || "total"}-${stamp}.csv`, rows);
+  }
+
+  function saveCSV(host, name, rows) {
+    const url = URL.createObjectURL(new Blob([`\ufeff${buildCSV(rows)}`], { type: "text/csv;charset=utf-8" }));
+    const link = el("a", { href: url, download: name, hidden: true });
+    host.append(link);
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
@@ -1270,30 +1284,34 @@
   }
 
   function ensureNav(active) {
-    const anchor = document.querySelector('.sidebar .nav-section a.nav-item[href$="/logs"]')
+    let anchor = document.querySelector('.sidebar .nav-section a.nav-item[href$="/logs"]')
       || document.querySelector('.sidebar .nav-section a.nav-item[href$="/quota"]');
     if (!anchor) return;
-    const link = document.querySelector('a[data-cpa-nav="usage"]') || el("a", {
-      class: "nav-item", "data-cpa-owned": true, "data-cpa-nav": "usage", onclick: () => {
-        pendingNav = Date.now();
-        requestAnimationFrame(() => document.querySelector(".sidebar-backdrop.visible")?.click());
-      },
-    });
-    if (anchor.nextElementSibling !== link) anchor.after(link);
-    if (link.getAttribute("href") !== `#${hostPath}?cpa-page=usage`) link.setAttribute("href", `#${hostPath}?cpa-page=usage`);
-    const labelled = !!anchor.querySelector(".nav-text"), name = t("nav");
-    if (link.dataset.state !== labelled + name) {
-      link.dataset.state = labelled + name;
-      const icon = svg("svg", { viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "2", "stroke-linecap": "round", "aria-hidden": "true" });
-      icon.append(svg("path", { d: "M4 20h16M7 16v-4M12 16V7M17 16v-7" }));
-      link.replaceChildren(el("span", { class: "nav-icon" }, icon), ...(labelled ? [el("span", { class: "nav-text" }, el("span", { class: "nav-label", text: name }))] : []));
-      link.setAttribute("aria-label", name);
-      if (labelled) link.removeAttribute("title");
-      else link.title = name;
+    const labelled = !!anchor.querySelector(".nav-text");
+    for (const entry of pages) {
+      const { id } = entry, name = entry.label(), href = `#${hostPath}?cpa-page=${id}`;
+      const link = document.querySelector(`a[data-cpa-nav="${id}"]`) || el("a", {
+        class: "nav-item", "data-cpa-owned": true, "data-cpa-nav": id, onclick: () => {
+          pendingNav = { id, at: Date.now() };
+          requestAnimationFrame(() => document.querySelector(".sidebar-backdrop.visible")?.click());
+        },
+      });
+      if (anchor.nextElementSibling !== link) anchor.after(link);
+      if (link.getAttribute("href") !== href) link.setAttribute("href", href);
+      if (link.dataset.state !== labelled + name) {
+        link.dataset.state = labelled + name;
+        const icon = svg("svg", { viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "2", "stroke-linecap": "round", "aria-hidden": "true" });
+        icon.append(svg("path", { d: entry.icon }));
+        link.replaceChildren(el("span", { class: "nav-icon" }, icon), ...(labelled ? [el("span", { class: "nav-text" }, el("span", { class: "nav-label", text: name }))] : []));
+        link.setAttribute("aria-label", name);
+        if (labelled) link.removeAttribute("title");
+        else link.title = name;
+      }
+      link.classList.toggle("active", entry === active);
+      if (entry === active) link.setAttribute("aria-current", "page");
+      else link.removeAttribute("aria-current");
+      anchor = link;
     }
-    link.classList.toggle("active", active);
-    if (active) link.setAttribute("aria-current", "page");
-    else link.removeAttribute("aria-current");
   }
 
   function mount(params) {
@@ -1322,17 +1340,19 @@
   }
 
   function tick() {
-    const { path, params } = parseHash(location.hash), active = params["cpa-page"] === "usage";
+    const { path, params } = parseHash(location.hash), next = pages.find((entry) => entry.id === params["cpa-page"]) || null;
     // Without the /dashboard alias the router redirects to "/" and drops the query.
-    if (!active && pendingNav && Date.now() - pendingNav < 3000 && path === "/" && hostPath !== "/") {
+    if (!next && pendingNav && Date.now() - pendingNav.at < 3000 && path === "/" && hostPath !== "/") {
+      const { id } = pendingNav;
       hostPath = "/";
-      pendingNav = 0;
-      return location.replace(buildHash("/", { "cpa-page": "usage" }));
+      pendingNav = null;
+      return location.replace(buildHash("/", { "cpa-page": id }));
     }
-    if (active) pendingNav = 0;
-    ensureNav(active && !!document.querySelector("main.main-content"));
-    if (active) mount(params);
-    else if (page || root.dataset.cpaPage) unmount();
+    if (next) pendingNav = null;
+    ensureNav(document.querySelector("main.main-content") ? next : null);
+    if (shown && shown !== next) shown.unmount();
+    shown = next;
+    shown?.mount(params);
   }
 
   function start() {
@@ -1360,9 +1380,16 @@
     document.addEventListener("pointerdown", (event) => {
       for (const details of page?.querySelectorAll(".cpa-u-filter[open]") || []) if (!details.contains(event.target)) details.open = false;
     }, true);
-    onCapture = () => page && error && error.kind !== "disabled" && load();
+    onCapture = () => shown?.retry();
     schedule();
   }
+
+  // The next injected script takes this kit and deletes it, so the request
+  // function, which carries the management key, never stays reachable.
+  globalThis.__cpaPageKit = {
+    ...helpers, root, t, el, svg, paint, button, segment, syncSegment, fmt, hm, md, api, message, saveCSV,
+    register: (entry) => pages.push(entry),
+  };
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start, { once: true });
   else start();
