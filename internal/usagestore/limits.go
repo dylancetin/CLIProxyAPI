@@ -115,18 +115,31 @@ func LimitQuarter(t time.Time) time.Time {
 	return t.Truncate(LimitInterval)
 }
 
-// HasLimitSamples reports whether the quarter containing at has a stored sample.
-func (s *Store) HasLimitSamples(ctx context.Context, at time.Time) (bool, error) {
+// SampledLimitAccounts returns the public IDs of the accounts that have a stored
+// sample in the quarter containing at.
+func (s *Store) SampledLimitAccounts(ctx context.Context, at time.Time) (map[string]bool, error) {
 	if s.isClosed() {
-		return false, ErrClosed
+		return nil, ErrClosed
 	}
-	var exists bool
-	err := s.readDB.QueryRowContext(ctx,
-		`SELECT EXISTS (SELECT 1 FROM limit_samples WHERE quarter_start = ?)`, LimitQuarter(at).Unix()).Scan(&exists)
+	rows, err := s.readDB.QueryContext(ctx,
+		`SELECT DISTINCT w.account_id FROM limit_samples s JOIN limit_windows w ON w.id = s.window_ref
+		WHERE s.quarter_start = ?`, LimitQuarter(at).Unix())
 	if err != nil {
-		return false, s.limitsError("check samples", err)
+		return nil, s.limitsError("check samples", err)
 	}
-	return exists, nil
+	defer closeRows(rows)
+	accounts := map[string]bool{}
+	for rows.Next() {
+		var account string
+		if err = rows.Scan(&account); err != nil {
+			return nil, s.limitsError("check samples", err)
+		}
+		accounts[account] = true
+	}
+	if err = rows.Err(); err != nil {
+		return nil, s.limitsError("check samples", err)
+	}
+	return accounts, nil
 }
 
 const upsertLimitWindowSQL = `INSERT INTO limit_windows (

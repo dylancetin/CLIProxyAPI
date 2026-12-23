@@ -243,7 +243,7 @@ func TestUsageTrackerRunsLimitSampler(t *testing.T) {
 		started = append(started, store)
 		return func() {
 			stopped++
-			if _, errHas := store.HasLimitSamples(context.Background(), time.Now()); errHas != nil {
+			if _, errHas := store.SampledLimitAccounts(context.Background(), time.Now()); errHas != nil {
 				t.Errorf("store unusable while the sampler stops: %v", errHas)
 			}
 		}

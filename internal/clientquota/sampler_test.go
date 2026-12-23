@@ -6,10 +6,12 @@ import (
 	"net/http"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/usagestore"
+	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
 
 // samplerTimer replaces the sampler's timer. Each wait the sampler starts is
@@ -142,16 +144,152 @@ func TestSamplerFailedFetchLeavesGap(t *testing.T) {
 	clock.Advance(10 * time.Minute)
 	get(t, engine)
 	stub.set("tok", http.StatusInternalServerError, "oops")
-	timer.next(clock, 5*time.Minute)
+	wait := timer.next(clock, 5*time.Minute)
 	if _, raw, resp := get(t, engine); len(resp.Accounts) != 1 || len(resp.Accounts[0].Windows) != 1 {
 		t.Fatalf("last good windows not served: %s", raw)
 	}
+	// The retries stay within the quarter. None of them stores the last good windows.
+	hits := stub.hits.Load()
+	for i, want := range []time.Duration{4 * time.Minute, 4 * time.Minute, 4 * time.Minute, 3 * time.Minute} {
+		if wait != want {
+			t.Fatalf("wait %d after the failure = %s, want %s", i, wait, want)
+		}
+		if i == 3 {
+			break
+		}
+		wait = timer.next(clock, wait)
+	}
+	if got := stub.hits.Load() - hits; got != 3 {
+		t.Fatalf("retries hit the upstream %d times, want 3", got)
+	}
 	stub.set("tok", http.StatusOK, weeklyUsage(23))
-	timer.next(clock, 15*time.Minute)
+	if wait = timer.next(clock, wait); wait != 15*time.Minute {
+		t.Fatalf("wait after recovery = %s, want 15m", wait)
+	}
 
 	want := []string{"12:00:00 20", "12:30:00 23"}
 	if got := weeklySamples(t, store, clock); !reflect.DeepEqual(got, want) {
 		t.Fatalf("samples = %v, want %v", got, want)
+	}
+}
+
+func TestSamplerRetryFillsTheQuarter(t *testing.T) {
+	stub, upstream := newUpstreamStub(t)
+	stub.set("tok", http.StatusServiceUnavailable, "")
+	svc, clock, _ := newTestService(t, upstream, false, claudeAuth("claude-a.json", "tok", "alice@example.com"))
+	store := openSampleStore(t, filepath.Join(t.TempDir(), "usage.sqlite"), clock)
+	// The proxy boots two minutes into the quarter, before the network is up.
+	clock.Advance(2 * time.Minute)
+	timer := newSamplerTimer(svc)
+	stop := svc.StartSampler(store)
+	defer stop()
+	if wait := <-timer.waits; wait != 4*time.Minute {
+		t.Fatalf("wait after the failed start = %s, want 4m", wait)
+	}
+	stub.set("tok", http.StatusOK, weeklyUsage(20))
+	if wait := timer.next(clock, 4*time.Minute); wait != 9*time.Minute {
+		t.Fatalf("wait after the retry = %s, want 9m until :15", wait)
+	}
+	// Later readings of a quarter that has its sample are neither fetched nor stored.
+	stub.set("tok", http.StatusOK, weeklyUsage(21))
+	timer.next(clock, 5*time.Minute)
+	if hits := stub.hits.Load(); hits != 2 {
+		t.Fatalf("upstream hits = %d, want 2", hits)
+	}
+	want := []string{"12:06:00 20"}
+	if got := weeklySamples(t, store, clock); !reflect.DeepEqual(got, want) {
+		t.Fatalf("samples = %v, want %v", got, want)
+	}
+}
+
+func TestSamplerRetriesOnlyTheFailedAccount(t *testing.T) {
+	stub, upstream := newUpstreamStub(t)
+	stub.set("tok-a", http.StatusOK, weeklyUsage(20))
+	stub.set("tok-b", http.StatusOK, weeklyUsage(50))
+	auths := []*coreauth.Auth{claudeAuth("claude-a.json", "tok-a", "alice@example.com"), claudeAuth("claude-b.json", "tok-b", "bob@example.com")}
+	svc, clock, _ := newTestService(t, upstream, false, auths...)
+	store := openSampleStore(t, filepath.Join(t.TempDir(), "usage.sqlite"), clock)
+	timer := newSamplerTimer(svc)
+	stop := svc.StartSampler(store)
+	defer stop()
+	<-timer.waits
+	accounts := func() map[string]usagestore.LimitAccount {
+		t.Helper()
+		result, err := store.QueryLimits(context.Background(), clock.Now().Add(-time.Hour), clock.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]usagestore.LimitAccount{}
+		for _, account := range result.Accounts {
+			out[account.AuthID] = account
+		}
+		return out
+	}
+	label := accounts()["claude-b.json"].Label
+
+	stub.set("tok-b", http.StatusBadGateway, "")
+	hits := stub.hits.Load()
+	timer.next(clock, 15*time.Minute)
+	timer.next(clock, 4*time.Minute)
+	timer.next(clock, 4*time.Minute)
+	stub.set("tok-a", http.StatusOK, weeklyUsage(21))
+	stub.set("tok-b", http.StatusOK, weeklyUsage(51))
+	if wait := timer.next(clock, 4*time.Minute); wait != 3*time.Minute {
+		t.Fatalf("wait after the last retry = %s, want 3m", wait)
+	}
+	// Both at :15, then three times the broken one.
+	if got := stub.hits.Load() - hits; got != 5 {
+		t.Fatalf("upstream hits = %d, want 5", got)
+	}
+	got := accounts()
+	if samples := got["claude-a.json"].Windows[0].Samples; len(samples) != 2 || samples[1].UsedPercent != 20 || time.Unix(samples[1].At, 0).Minute() != 15 {
+		t.Fatalf("healthy account = %+v, want its reading of :15 only", samples)
+	}
+	if samples := got["claude-b.json"].Windows[0].Samples; len(samples) != 2 || samples[1].UsedPercent != 51 || time.Unix(samples[1].At, 0).Minute() != 27 {
+		t.Fatalf("failed account = %+v, want the reading of :27", samples)
+	}
+	// The number that tells the accounts apart survives a fetch of one of them.
+	if now := got["claude-b.json"].Label; now != label || !strings.Contains(label, "#") {
+		t.Fatalf("label = %q, want %q with a number", now, label)
+	}
+}
+
+func TestSamplerRetryUsesQuotaPoll(t *testing.T) {
+	stub, upstream := newUpstreamStub(t)
+	stub.set("tok", http.StatusBadGateway, "")
+	svc, clock, engine := newTestService(t, upstream, true, claudeAuth("claude-a.json", "tok", "alice@example.com"))
+	store := openSampleStore(t, filepath.Join(t.TempDir(), "usage.sqlite"), clock)
+	timer := newSamplerTimer(svc)
+	stop := svc.StartSampler(store)
+	defer stop()
+	<-timer.waits
+	stub.set("tok", http.StatusOK, weeklyUsage(20))
+	clock.Advance(3*time.Minute + 30*time.Second)
+	get(t, engine)
+	timer.next(clock, 30*time.Second)
+	if hits := stub.hits.Load(); hits != 2 {
+		t.Fatalf("upstream hits = %d, want the failure and the poll", hits)
+	}
+	want := []string{"12:03:30 20"}
+	if got := weeklySamples(t, store, clock); !reflect.DeepEqual(got, want) {
+		t.Fatalf("samples = %v, want %v", got, want)
+	}
+}
+
+func TestSamplerStopsWhileWaitingToRetry(t *testing.T) {
+	stub, upstream := newUpstreamStub(t)
+	stub.set("tok", http.StatusBadGateway, "")
+	svc, clock, _ := newTestService(t, upstream, false, claudeAuth("claude-a.json", "tok", "alice@example.com"))
+	store := openSampleStore(t, filepath.Join(t.TempDir(), "usage.sqlite"), clock)
+	timer := newSamplerTimer(svc)
+	stop := svc.StartSampler(store)
+	if wait := <-timer.waits; wait != 4*time.Minute {
+		t.Fatalf("wait = %s, want a retry in 4m", wait)
+	}
+	// The timer never fires, so this returns only if stop ends the wait.
+	stop()
+	if hits := stub.hits.Load(); hits != 1 {
+		t.Fatalf("upstream hits = %d, want 1", hits)
 	}
 }
 

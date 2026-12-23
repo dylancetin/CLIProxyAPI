@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -180,7 +181,7 @@ func (s *Service) snapshot(cfg *config.Config) (*snapshot, error) {
 		if snap, ok := s.fresh(); ok {
 			return snap, nil
 		}
-		resp, readings := s.refresh(cfg)
+		resp, readings := s.refresh(cfg, nil)
 		body, errMarshal := json.Marshal(resp)
 		if errMarshal != nil {
 			return nil, errMarshal
@@ -275,10 +276,11 @@ func publicAccountID(provider string, auth *coreauth.Auth) string {
 // refresh fetches every eligible account concurrently and builds the response.
 // The whole refresh shares one deadline; accounts still pending when it expires
 // count as failed and fall back to their last good windows. The readings cover
-// only the accounts that did not fail.
-func (s *Service) refresh(cfg *config.Config) (Response, []usagestore.LimitReading) {
+// only the accounts that did not fail. A non-nil only limits the fetches to
+// those accounts; the others keep their last good windows.
+func (s *Service) refresh(cfg *config.Config, only map[string]bool) (Response, []usagestore.LimitReading) {
 	auths := s.eligibleAuths()
-	results := s.fetchAll(cfg, auths)
+	results := s.fetchAll(cfg, auths, only)
 
 	now := s.now()
 	resp := Response{Version: 1, Accounts: make([]Account, 0, len(auths))}
@@ -289,11 +291,17 @@ func (s *Service) refresh(cfg *config.Config) (Response, []usagestore.LimitReadi
 		seen[qa.id] = struct{}{}
 		windows, plan := res.windows, res.plan
 		if res.err != nil {
-			log.WithFields(log.Fields{"provider": qa.provider, "account": qa.id}).
-				WithError(res.err).Warn("quota endpoint: usage fetch failed")
+			if !errors.Is(res.err, errNotFetched) {
+				log.WithFields(log.Fields{"provider": qa.provider, "account": qa.id}).
+					WithError(res.err).Warn("quota endpoint: usage fetch failed")
+			}
 			windows = nil
-			if prev, ok := s.lastGood[qa.id]; ok && now.Sub(prev.at) <= lastGoodTTL {
-				windows = prev.windows
+			if prev, ok := s.lastGood[qa.id]; ok {
+				if now.Sub(prev.at) <= lastGoodTTL {
+					windows = prev.windows
+				}
+				// Unlike the windows, the plan does not go stale. Keeping it keeps
+				// the labels of all accounts, which are numbered when they repeat.
 				if plan == "" {
 					plan = prev.plan
 				}
@@ -336,9 +344,13 @@ type indexedResult struct {
 	result fetchResult
 }
 
+// errNotFetched is the result of an account the caller did not ask for.
+var errNotFetched = errors.New("account left out of this refresh")
+
 // fetchAll runs the upstream usage calls under the refresh deadline and returns
-// one result per auth. It returns once every call finished or the deadline passed.
-func (s *Service) fetchAll(cfg *config.Config, auths []quotaAuth) []fetchResult {
+// one result per auth, errNotFetched for those a non-nil only leaves out. It
+// returns once every call finished or the deadline passed.
+func (s *Service) fetchAll(cfg *config.Config, auths []quotaAuth, only map[string]bool) []fetchResult {
 	results := make([]fetchResult, len(auths))
 	if len(auths) == 0 {
 		return results
@@ -350,6 +362,10 @@ func (s *Service) fetchAll(cfg *config.Config, auths []quotaAuth) []fetchResult 
 	done := make(chan indexedResult, len(auths))
 	sem := make(chan struct{}, maxConcurrentFetches)
 	for i := range auths {
+		if only != nil && !only[auths[i].id] {
+			done <- indexedResult{index: i, result: fetchResult{err: errNotFetched}}
+			continue
+		}
 		go func(i int) {
 			select {
 			case sem <- struct{}{}:

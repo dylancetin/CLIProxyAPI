@@ -96,8 +96,8 @@ func TestRecordLimitsKeepsOneSamplePerQuarterAcrossReopen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if has, errHas := s.HasLimitSamples(ctx, t0); errHas != nil || has {
-		t.Fatalf("HasLimitSamples() on an empty store = %v, %v", has, errHas)
+	if sampled, errSampled := s.SampledLimitAccounts(ctx, t0); errSampled != nil || len(sampled) != 0 {
+		t.Fatalf("SampledLimitAccounts() on an empty store = %v, %v", sampled, errSampled)
 	}
 	recordLimits(t, s, limitPoint{at: t0.Add(2 * time.Minute), percent: 21})
 	if err = s.Close(); err != nil {
@@ -106,8 +106,8 @@ func TestRecordLimitsKeepsOneSamplePerQuarterAcrossReopen(t *testing.T) {
 
 	s, _ = openStore(t, usagestore.Options{Path: path})
 	for at, want := range map[time.Time]bool{t0: true, t0.Add(15*time.Minute - time.Second): true, quarters(1): false} {
-		if has, errHas := s.HasLimitSamples(ctx, at); errHas != nil || has != want {
-			t.Fatalf("HasLimitSamples(%s) = %v, %v; want %v", at, has, errHas, want)
+		if sampled, errSampled := s.SampledLimitAccounts(ctx, at); errSampled != nil || sampled["claude-abc"] != want {
+			t.Fatalf("SampledLimitAccounts(%s) = %v, %v; want claude-abc %v", at, sampled, errSampled, want)
 		}
 	}
 	recordLimits(t, s, limitPoint{at: t0.Add(9 * time.Minute), percent: 50}, limitPoint{at: quarters(1), percent: 22})
@@ -443,11 +443,11 @@ func TestLimitMethodsAfterClose(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	_, errHas := s.HasLimitSamples(ctx, t0)
+	_, errSampled := s.SampledLimitAccounts(ctx, t0)
 	_, errQuery := s.QueryLimits(ctx, t0, quarters(1))
 	_, _, errModels := s.QueryAccountModels(ctx, limitAuthID, t0, quarters(1))
 	errRecord := s.RecordLimits(ctx, t0, weeklyReading(limitPoint{at: t0}))
-	for name, err := range map[string]error{"HasLimitSamples": errHas, "QueryLimits": errQuery, "QueryAccountModels": errModels, "RecordLimits": errRecord} {
+	for name, err := range map[string]error{"SampledLimitAccounts": errSampled, "QueryLimits": errQuery, "QueryAccountModels": errModels, "RecordLimits": errRecord} {
 		if !errors.Is(err, usagestore.ErrClosed) {
 			t.Fatalf("%s after Close = %v, want ErrClosed", name, err)
 		}
